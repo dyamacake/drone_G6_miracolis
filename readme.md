@@ -1,6 +1,7 @@
 # 🚁 Drone Defense: G6 X-Input Edition
 
 Um jogo de defesa aérea 2D completo, desenvolvido em um **único arquivo HTML** utilizando HTML5 Canvas, JavaScript puro (Vanilla JS) e Web Audio API. Sem dependências externas, sem imagens ou arquivos de áudio externos. Tudo é gerado proceduralmente em tempo real.
+![alt text](image.png)
 
 ## 🎮 Sobre o Jogo
 Você controla um drone de defesa em um mundo com escala dinâmica. Seu objetivo é proteger o espaço aéreo destruindo ou capturando drones inimigos que cruzam a tela. Gerencie sua munição, utilize a Base de Reabastecimento, configure sistemas automatizados e conte com a ajuda de um Robô Atirador (HunterBot) com IA inteligente.
