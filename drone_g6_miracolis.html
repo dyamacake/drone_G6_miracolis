@@ -1,0 +1,3142 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Drone Defense — G6 X-Input (v5)</title>
+<style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+        width: 100%; height: 100%;
+        overflow: hidden;
+        background: #000;
+        font-family: 'Consolas', 'Courier New', monospace;
+        color: #e8f4ff;
+        user-select: none;
+    }
+    #gameCanvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        cursor: crosshair;
+    }
+    #topMsg {
+        position: fixed;
+        top: 12px; left: 50%;
+        transform: translateX(-50%);
+        padding: 6px 14px;
+        background: rgba(0, 0, 0, 0.55);
+        border: 1px solid #4af;
+        border-radius: 6px;
+        font-size: 13px;
+        color: #9fd8ff;
+        pointer-events: none;
+        transition: opacity .3s;
+        z-index: 10;
+    }
+    #topMsg.hidden { opacity: 0; }
+
+    #settingsModal {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 10, 20, 0.85);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        z-index: 100;
+    }
+    #settingsModal.open { display: flex; }
+    .modal-box {
+        background: linear-gradient(180deg, #0a2030, #061420);
+        border: 2px solid #4af;
+        border-radius: 12px;
+        padding: 24px 32px;
+        width: min(680px, 92vw);
+        max-height: 88vh;
+        overflow-y: auto;
+        box-shadow: 0 0 40px rgba(80, 180, 255, 0.4);
+    }
+    .modal-box h2 {
+        color: #9fd8ff;
+        margin-bottom: 14px;
+        font-size: 20px;
+        border-bottom: 1px solid #2a5a8a;
+        padding-bottom: 8px;
+    }
+    .action-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 10px 12px;
+        margin: 4px 0;
+        background: rgba(40, 80, 120, 0.25);
+        border: 1px solid #2a5a8a;
+        border-radius: 6px;
+        cursor: pointer;
+        transition: background .15s;
+    }
+    .action-row:hover { background: rgba(60, 120, 180, 0.35); }
+    .action-row.listening {
+        background: rgba(255, 200, 60, 0.25);
+        border-color: #ffcc33;
+        animation: pulse 0.8s infinite;
+    }
+    @keyframes pulse {
+        0%, 100% { box-shadow: 0 0 0 rgba(255, 200, 60, 0.4); }
+        50% { box-shadow: 0 0 12px rgba(255, 200, 60, 0.6); }
+    }
+    .action-name { color: #cfe9ff; font-size: 14px; }
+    .action-binding {
+        color: #ffe066;
+        font-size: 13px;
+        padding: 3px 10px;
+        background: rgba(0, 0, 0, 0.4);
+        border-radius: 4px;
+        min-width: 160px;
+        text-align: right;
+    }
+    .modal-buttons {
+        display: flex;
+        gap: 10px;
+        margin-top: 18px;
+        justify-content: flex-end;
+    }
+    .modal-btn {
+        padding: 8px 18px;
+        background: #1a3a5a;
+        border: 1px solid #4af;
+        color: #e8f4ff;
+        border-radius: 6px;
+        cursor: pointer;
+        font-family: inherit;
+        font-size: 13px;
+        transition: background .15s;
+    }
+    .modal-btn:hover { background: #2a5a8a; }
+    .modal-btn.primary { background: #2a7a5a; border-color: #6fc; }
+    .modal-btn.primary:hover { background: #3a9a7a; }
+    .modal-btn.danger { background: #7a2a2a; border-color: #f66; }
+    .modal-btn.danger:hover { background: #9a3a3a; }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<div id="topMsg">Aguardando controle X-input (G6)... Use WASD/QE/Espaço/Shift/B/C como fallback.</div>
+
+<div id="settingsModal">
+    <div class="modal-box">
+        <h2>⚙ Configurações — Remapeamento</h2>
+        <div id="actionsList"></div>
+        <div class="modal-buttons">
+            <button class="modal-btn danger" id="btnReset">Restaurar Padrão</button>
+            <button class="modal-btn primary" id="btnSave">Salvar</button>
+            <button class="modal-btn" id="btnClose">Voltar ao Jogo</button>
+        </div>
+    </div>
+</div>
+
+<script>
+/* =========================================================
+   DRONE DEFENSE — v5
+   Melhorias:
+   1. Slider de Tamanho da Escala do Mundo (100-10000m)
+   2. Robô Atirador (HunterBot) com IA inteligente
+   ========================================================= */
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp  = (a, b, t) => a + (b - a) * t;
+const rand  = (a, b) => a + Math.random() * (b - a);
+const TAU   = Math.PI * 2;
+const MS_TO_KMH = 3.6;
+const DEG = Math.PI / 180;
+
+function normAngle(a) {
+    while (a >  Math.PI) a -= TAU;
+    while (a < -Math.PI) a += TAU;
+    return a;
+}
+
+// MELHORIA 1: Escala dinâmica do mundo
+let WORLD_HEIGHT_METERS = 100;
+const WORLD_HEIGHT_MIN  = 100;
+const WORLD_HEIGHT_MAX  = 10000;
+
+const MAX_SPEED_MS        = 140 / 3.6;
+const ACCEL_MS2           = 55;
+const FRICTION            = 1.8;
+const VERTICAL_SPEED_MS   = 32;
+const ROTATION_SPEED      = 3.2;
+const BULLET_SPEED_MS     = 280;
+const NET_SPEED_MS        = 130;
+const FIRE_COOLDOWN       = 0.11;
+const NET_COOLDOWN        = 0.28;
+const AUTO_FIRE_COOLDOWN  = 1 / 3;
+const AUTO_NET_COOLDOWN   = 1.0;
+const CONE_HALF_ANGLE     = 15 * DEG;
+const ENEMY_BASE_SPEED    = 28;
+const ENEMY_SPAWN_MIN     = 0.8;
+const ENEMY_SPAWN_MAX     = 2.0;
+const DEFAULT_NETS_PER_LOAD = 5;
+
+const GAMEPAD_TIMEOUT_MS  = 3000;
+const GAMEPAD_CHECK_MS    = 500;
+
+const canvas  = document.getElementById('gameCanvas');
+const ctx     = canvas.getContext('2d');
+const topMsg  = document.getElementById('topMsg');
+
+let W = 0, H = 0;
+let METERS_TO_PX = 1;
+let WORLD_WIDTH_METERS = 0;
+
+let game = null;
+
+function updateWorldScale() {
+    METERS_TO_PX = H / WORLD_HEIGHT_METERS;
+    WORLD_WIDTH_METERS = W / METERS_TO_PX;
+    if (game && game.base) game.base.updatePosition();
+    // Clampear jogador dentro dos novos limites
+    if (game && game.player) {
+        game.player.xMeters = clamp(game.player.xMeters, 0, WORLD_WIDTH_METERS);
+        game.player.yMeters = clamp(game.player.yMeters, 0, WORLD_HEIGHT_METERS);
+    }
+}
+
+function resize() {
+    W = canvas.width  = window.innerWidth  * devicePixelRatio;
+    H = canvas.height = window.innerHeight * devicePixelRatio;
+    canvas.style.width  = window.innerWidth  + 'px';
+    canvas.style.height = window.innerHeight + 'px';
+    updateWorldScale();
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ==========================================================
+//  AudioManager
+// ==========================================================
+class AudioManager {
+    constructor() {
+        this.ctx = null;
+        this.masterGain = null;
+        this.volume = 0.7;
+        this.whistleInterval = null;
+    }
+    init() {
+        if (this.ctx) return;
+        try {
+            this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+            this.masterGain = this.ctx.createGain();
+            this.masterGain.gain.value = this.volume;
+            this.masterGain.connect(this.ctx.destination);
+        } catch (e) { console.warn('Web Audio indisponível', e); }
+    }
+    setVolume(v) {
+        this.volume = v;
+        if (this.masterGain) this.masterGain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
+    }
+    playShoot() {
+        this.init(); if (!this.ctx) return;
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(980, t);
+        osc.frequency.exponentialRampToValueAtTime(220, t + 0.08);
+        gain.gain.setValueAtTime(0.25, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+        osc.connect(gain); gain.connect(this.masterGain);
+        osc.start(t); osc.stop(t + 0.11);
+    }
+    playNet() {
+        this.init(); if (!this.ctx) return;
+        const t = this.ctx.currentTime;
+        const len = this.ctx.sampleRate * 0.35;
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i/len);
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(1200, t);
+        filter.frequency.exponentialRampToValueAtTime(250, t + 0.35);
+        filter.Q.value = 2.5;
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.18, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+        src.connect(filter); filter.connect(gain); gain.connect(this.masterGain);
+        src.start(t); src.stop(t + 0.36);
+    }
+    playExplosion(big = false) {
+        this.init(); if (!this.ctx) return;
+        const t = this.ctx.currentTime;
+        const dur = big ? 0.9 : 0.55;
+        const len = this.ctx.sampleRate * dur;
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i/len, 1.3);
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(big ? 600 : 900, t);
+        filter.frequency.exponentialRampToValueAtTime(60, t + dur);
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(big ? 0.55 : 0.35, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        src.connect(filter); filter.connect(gain); gain.connect(this.masterGain);
+        src.start(t); src.stop(t + dur + 0.01);
+    }
+    playCapture() {
+        this.init(); if (!this.ctx) return;
+        const t = this.ctx.currentTime;
+        [523, 659, 784, 1047, 1319].forEach((freq, i) => {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.value = freq;
+            const start = t + i * 0.07;
+            gain.gain.setValueAtTime(0, start);
+            gain.gain.linearRampToValueAtTime(0.18, start + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
+            osc.connect(gain); gain.connect(this.masterGain);
+            osc.start(start); osc.stop(start + 0.23);
+        });
+    }
+    playRecharge() {
+        this.init(); if (!this.ctx) return;
+        const t = this.ctx.currentTime;
+        [440, 660, 880].forEach((freq, i) => {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'square';
+            osc.frequency.value = freq;
+            const start = t + i * 0.09;
+            gain.gain.setValueAtTime(0, start);
+            gain.gain.linearRampToValueAtTime(0.2, start + 0.01);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.07);
+            osc.connect(gain); gain.connect(this.masterGain);
+            osc.start(start); osc.stop(start + 0.08);
+        });
+    }
+    playWhistle() {
+        this.init(); if (!this.ctx) return;
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(2100, t);
+        osc.frequency.linearRampToValueAtTime(1900, t + 0.18);
+        gain.gain.setValueAtTime(0, t);
+        gain.gain.linearRampToValueAtTime(0.25, t + 0.02);
+        gain.gain.setValueAtTime(0.25, t + 0.15);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+        osc.connect(gain); gain.connect(this.masterGain);
+        osc.start(t); osc.stop(t + 0.21);
+    }
+    playReconnect() {
+        this.init(); if (!this.ctx) return;
+        const t = this.ctx.currentTime;
+        [660, 880, 1100].forEach((freq, i) => {
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = freq;
+            const start = t + i * 0.08;
+            gain.gain.setValueAtTime(0, start);
+            gain.gain.linearRampToValueAtTime(0.22, start + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.15);
+            osc.connect(gain); gain.connect(this.masterGain);
+            osc.start(start); osc.stop(start + 0.16);
+        });
+    }
+    // MELHORIA 2: som do robô atirador
+    playHunterShoot() {
+        this.init(); if (!this.ctx) return;
+        const t = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(1400, t);
+        osc.frequency.exponentialRampToValueAtTime(600, t + 0.07);
+        gain.gain.setValueAtTime(0.18, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+        osc.connect(gain); gain.connect(this.masterGain);
+        osc.start(t); osc.stop(t + 0.1);
+    }
+    startWhistleSequence() {
+        if (this.whistleInterval) return;
+        const playSequence = () => {
+            this.playWhistle();
+            setTimeout(() => this.playWhistle(), 280);
+            setTimeout(() => {
+                this.playWhistle();
+                setTimeout(() => this.playWhistle(), 280);
+                setTimeout(() => this.playWhistle(), 560);
+            }, 1280);
+        };
+        playSequence();
+        this.whistleInterval = setInterval(playSequence, 5000);
+    }
+    stopWhistleSequence() {
+        if (this.whistleInterval) {
+            clearInterval(this.whistleInterval);
+            this.whistleInterval = null;
+        }
+    }
+}
+
+// ==========================================================
+//  ConfigManager
+// ==========================================================
+const DEFAULT_MAPPING = {
+    moveUp:       [{ type: 'axis',   index: 3, dir: -1 }],
+    moveDown:     [{ type: 'axis',   index: 3, dir:  1 }],
+    rotateLeft:   [{ type: 'axis',   index: 2, dir: -1 }],
+    rotateRight:  [{ type: 'axis',   index: 2, dir:  1 }],
+    accelFwd:     [{ type: 'axis',   index: 1, dir: -1 }],
+    accelBack:    [{ type: 'axis',   index: 1, dir:  1 }],
+    fire:         [{ type: 'button', index: 7 }, { type: 'button', index: 0 }],
+    net:          [{ type: 'button', index: 6 }, { type: 'button', index: 2 }],
+    goToBase:     [{ type: 'button', index: 1 }],
+    goToCenter:   [{ type: 'button', index: 3 }],
+};
+
+const DEFAULT_KEY_MAPPING = {
+    moveUp:      ['KeyW', 'ArrowUp'],
+    moveDown:    ['KeyS', 'ArrowDown'],
+    rotateLeft:  ['KeyA', 'ArrowLeft'],
+    rotateRight: ['KeyD', 'ArrowRight'],
+    accelFwd:    ['KeyQ'],
+    accelBack:   ['KeyE'],
+    fire:        ['Space'],
+    net:         ['ShiftLeft', 'ShiftRight'],
+    goToBase:    ['KeyB'],
+    goToCenter:  ['KeyC'],
+};
+
+const ACTION_LABELS = {
+    moveUp:      'Mover para cima (subir)',
+    moveDown:    'Mover para baixo (descer)',
+    rotateLeft:  'Girar para esquerda',
+    rotateRight: 'Girar para direita',
+    accelFwd:    'Acelerar para frente',
+    accelBack:   'Acelerar para trás',
+    fire:        'Atirar (convencional)',
+    net:         'Disparar rede',
+    goToBase:    'Ir para Base (Botão B)',
+    goToCenter:  'Ir para o Centro (Botão Y)',
+};
+
+const DEFAULT_SETTINGS = {
+    volume: 0.7,
+    worldScale: 100,
+    netsPerLoad: DEFAULT_NETS_PER_LOAD,
+    autoFireEnabled: false,
+    autoFireRange: 50,
+    autoNetEnabled: false,
+    autoNetRange: 40,
+    autoDodgeEnabled: false,
+    autoDodgeRange: 30,
+    hunterBotEnabled: false,
+    hunterBotArea: 50,
+};
+
+class ConfigManager {
+    constructor() {
+        this.mapping    = this.load('dd_mapping',    DEFAULT_MAPPING);
+        this.keyMapping = this.load('dd_keyMap',     DEFAULT_KEY_MAPPING);
+        this.settings   = this.load('dd_settings',   DEFAULT_SETTINGS);
+    }
+    load(key, def) {
+        try {
+            const s = localStorage.getItem(key);
+            if (s) return JSON.parse(s);
+        } catch (e) {}
+        return JSON.parse(JSON.stringify(def));
+    }
+    save() {
+        try {
+            localStorage.setItem('dd_mapping',  JSON.stringify(this.mapping));
+            localStorage.setItem('dd_keyMap',   JSON.stringify(this.keyMapping));
+            localStorage.setItem('dd_settings', JSON.stringify(this.settings));
+        } catch (e) {}
+    }
+    reset() {
+        this.mapping    = JSON.parse(JSON.stringify(DEFAULT_MAPPING));
+        this.keyMapping = JSON.parse(JSON.stringify(DEFAULT_KEY_MAPPING));
+        this.save();
+    }
+    bindingLabel(b) {
+        if (b.type === 'axis') {
+            const names = ['LStick X', 'LStick Y', 'RStick X', 'RStick Y'];
+            return (names[b.index] || 'Axis' + b.index) + (b.dir < 0 ? ' −' : ' +');
+        }
+        if (b.type === 'button') {
+            const names = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'Back', 'Start', 'LS', 'RS', 'Up', 'Down', 'Left', 'Right'];
+            return names[b.index] || 'Btn' + b.index;
+        }
+        if (b.type === 'key') return b.code.replace('Key', '').replace('Arrow', '↑↓←→').replace('ShiftLeft', 'Shift');
+        return '?';
+    }
+}
+
+// ==========================================================
+//  InputManager
+// ==========================================================
+class InputManager {
+    constructor(config) {
+        this.config = config;
+        this.keys = {};
+        this.gamepadIndex = -1;
+        this.gamepadConnected = false;
+        this.connectionType = 'Desconhecido';
+        this.gamepadName = '';
+        this.wasConnected = false;
+        this.justReconnected = false;
+        this.justDisconnected = false;
+
+        this.lastInputTime = performance.now();
+        this.monitorInterval = null;
+
+        this.goToBasePressedTime = 0;
+        this.goToCenterPressedTime = 0;
+
+        this.physical = {
+            lx: 0, ly: 0, rx: 0, ry: 0,
+            lt: 0, rt: 0,
+            a: false, b: false, x: false, y: false,
+            lb: false, rb: false,
+            up: false, down: false, left: false, right: false,
+            start: false, back: false,
+        };
+        this.actions = {
+            moveUp: 0, moveDown: 0,
+            rotateLeft: 0, rotateRight: 0,
+            accelFwd: 0, accelBack: 0,
+            fire: false, net: false, goToBase: false, goToCenter: false,
+        };
+        this.prevActions = { fire: false, net: false, goToBase: false, goToCenter: false };
+        this.actionsJustPressed = { fire: false, net: false, goToBase: false, goToCenter: false };
+
+        this.captureMode = false;
+        this.capturedInput = null;
+
+        window.addEventListener('keydown', e => {
+            this.keys[e.code] = true;
+            if (this.captureMode) {
+                this.capturedInput = { type: 'key', code: e.code };
+                e.preventDefault();
+            }
+        });
+        window.addEventListener('keyup', e => { this.keys[e.code] = false; });
+
+        window.addEventListener('gamepadconnected', e => {
+            this.gamepadIndex = e.gamepad.index;
+            this.gamepadConnected = true;
+            this.gamepadName = e.gamepad.id || '';
+            this.connectionType = this.detectConnectionType(this.gamepadName);
+            this.lastInputTime = performance.now();
+            topMsg.classList.add('hidden');
+            if (this.wasConnected === false) this.justReconnected = true;
+            this.wasConnected = true;
+        });
+        window.addEventListener('gamepaddisconnected', e => {
+            if (e.gamepad.index === this.gamepadIndex) {
+                this.forceDisconnect();
+            }
+        });
+
+        const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        for (const p of pads) {
+            if (p) {
+                this.gamepadIndex = p.index;
+                this.gamepadConnected = true;
+                this.gamepadName = p.id || '';
+                this.connectionType = this.detectConnectionType(this.gamepadName);
+                this.wasConnected = true;
+                this.lastInputTime = performance.now();
+                topMsg.classList.add('hidden');
+                break;
+            }
+        }
+
+        this.startMonitor();
+    }
+
+    startMonitor() {
+        this.monitorInterval = setInterval(() => {
+            if (this.gamepadConnected) {
+                const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+                const pad = pads[this.gamepadIndex];
+                if (!pad || pad.connected === false) {
+                    this.forceDisconnect();
+                    return;
+                }
+                if (performance.now() - this.lastInputTime > GAMEPAD_TIMEOUT_MS) {
+                    if (!this.checkAnyInput(pad)) {
+                        this.forceDisconnect();
+                    }
+                }
+            } else {
+                const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+                for (let i = 0; i < pads.length; i++) {
+                    if (pads[i] && pads[i].connected) {
+                        this.gamepadIndex = i;
+                        this.gamepadConnected = true;
+                        this.gamepadName = pads[i].id || '';
+                        this.connectionType = this.detectConnectionType(this.gamepadName);
+                        this.lastInputTime = performance.now();
+                        this.justReconnected = true;
+                        this.wasConnected = true;
+                        topMsg.classList.add('hidden');
+                        break;
+                    }
+                }
+            }
+        }, GAMEPAD_CHECK_MS);
+    }
+
+    checkAnyInput(pad) {
+        if (!pad) return false;
+        for (let i = 0; i < pad.buttons.length; i++) {
+            if (pad.buttons[i] && pad.buttons[i].pressed) return true;
+            if (pad.buttons[i] && pad.buttons[i].value > 0.1) return true;
+        }
+        for (let i = 0; i < pad.axes.length; i++) {
+            if (Math.abs(pad.axes[i] || 0) > 0.15) return true;
+        }
+        return false;
+    }
+
+    forceDisconnect() {
+        if (!this.gamepadConnected && this.gamepadIndex === -1) return;
+        this.gamepadConnected = false;
+        this.gamepadIndex = -1;
+        this.connectionType = 'Desconhecido';
+        this.gamepadName = '';
+        this.wasConnected = false;
+        this.justDisconnected = true;
+        topMsg.classList.remove('hidden');
+        this.physical.lx = 0; this.physical.ly = 0;
+        this.physical.rx = 0; this.physical.ry = 0;
+        this.physical.lt = 0; this.physical.rt = 0;
+        this.physical.a = false; this.physical.b = false;
+        this.physical.x = false; this.physical.y = false;
+        this.physical.lb = false; this.physical.rb = false;
+        this.physical.up = false; this.physical.down = false;
+        this.physical.left = false; this.physical.right = false;
+    }
+
+    detectConnectionType(id) {
+        const s = (id || '').toLowerCase();
+        if (s.includes('usb') || s.includes('wired')) return 'USB';
+        if (s.includes('wireless') || s.includes('2.4g') || s.includes('bluetooth')) return 'Wireless 2.4G';
+        return 'Wireless 2.4G';
+    }
+
+    deadzone(v, dz = 0.14) {
+        return Math.abs(v) < dz ? 0 : (v - Math.sign(v) * dz) / (1 - dz);
+    }
+
+    pollGamepad() {
+        const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        const pad = pads[this.gamepadIndex];
+        if (!pad || !pad.connected) {
+            this.forceDisconnect();
+            return;
+        }
+
+        const ax = pad.axes;
+        const bt = pad.buttons;
+
+        const lx = this.deadzone(ax[0] || 0);
+        const ly = this.deadzone(ax[1] || 0);
+        const rx = this.deadzone(ax[2] || 0);
+        const ry = this.deadzone(ax[3] || 0);
+        const lt = bt[6] ? bt[6].value : 0;
+        const rt = bt[7] ? bt[7].value : 0;
+
+        const pressed = i => bt[i] && bt[i].pressed;
+
+        this.physical.lx = lx; this.physical.ly = ly;
+        this.physical.rx = rx; this.physical.ry = ry;
+        this.physical.lt = lt; this.physical.rt = rt;
+        this.physical.a = pressed(0); this.physical.b = pressed(1);
+        this.physical.x = pressed(2); this.physical.y = pressed(3);
+        this.physical.lb = pressed(4); this.physical.rb = pressed(5);
+        this.physical.back = pressed(8); this.physical.start = pressed(9);
+        this.physical.up = pressed(12); this.physical.down = pressed(13);
+        this.physical.left = pressed(14); this.physical.right = pressed(15);
+
+        if (this.checkAnyInput(pad)) {
+            this.lastInputTime = performance.now();
+        }
+
+        if (this.captureMode) {
+            const axes = [lx, ly, rx, ry];
+            for (let i = 0; i < axes.length; i++) {
+                if (Math.abs(axes[i]) > 0.6) {
+                    this.capturedInput = { type: 'axis', index: i, dir: Math.sign(axes[i]) };
+                    return;
+                }
+            }
+            for (let i = 0; i < bt.length; i++) {
+                if (pressed(i) && i !== 6 && i !== 7) {
+                    this.capturedInput = { type: 'button', index: i };
+                    return;
+                }
+            }
+            if (lt > 0.6) { this.capturedInput = { type: 'button', index: 6 }; return; }
+            if (rt > 0.6) { this.capturedInput = { type: 'button', index: 7 }; return; }
+        }
+
+        const m = this.config.mapping;
+        const evalBinding = (b) => {
+            if (b.type === 'axis') {
+                const v = [lx, ly, rx, ry][b.index] || 0;
+                return (b.dir < 0) ? Math.max(0, -v) : Math.max(0, v);
+            }
+            if (b.type === 'button') return pressed(b.index) ? 1 : 0;
+            return 0;
+        };
+        const evalAction = (bindings, isButton) => {
+            if (isButton) return bindings.some(b => evalBinding(b) > 0.5);
+            return Math.max(0, ...bindings.map(evalBinding));
+        };
+
+        this.actions.moveUp      = evalAction(m.moveUp, false);
+        this.actions.moveDown    = evalAction(m.moveDown, false);
+        this.actions.rotateLeft  = evalAction(m.rotateLeft, false);
+        this.actions.rotateRight = evalAction(m.rotateRight, false);
+        this.actions.accelFwd    = evalAction(m.accelFwd, false);
+        this.actions.accelBack   = evalAction(m.accelBack, false);
+        this.actions.fire        = evalAction(m.fire, true);
+        this.actions.net         = evalAction(m.net, true);
+        this.actions.goToBase    = evalAction(m.goToBase, true);
+        this.actions.goToCenter  = evalAction(m.goToCenter, true);
+    }
+
+    pollKeyboard() {
+        const km = this.config.keyMapping;
+        const k = this.keys;
+        const isDown = codes => codes.some(c => k[c]);
+
+        this.physical.lx = 0; this.physical.ly = 0;
+        this.physical.rx = 0; this.physical.ry = 0;
+        this.physical.lt = 0; this.physical.rt = 0;
+        this.physical.a = false; this.physical.b = false;
+        this.physical.x = false; this.physical.y = false;
+        this.physical.lb = false; this.physical.rb = false;
+        this.physical.up = false; this.physical.down = false;
+        this.physical.left = false; this.physical.right = false;
+        this.physical.start = false; this.physical.back = false;
+
+        this.actions.moveUp      = isDown(km.moveUp)      ? 1 : 0;
+        this.actions.moveDown    = isDown(km.moveDown)    ? 1 : 0;
+        this.actions.rotateLeft  = isDown(km.rotateLeft)  ? 1 : 0;
+        this.actions.rotateRight = isDown(km.rotateRight) ? 1 : 0;
+        this.actions.accelFwd    = isDown(km.accelFwd)    ? 1 : 0;
+        this.actions.accelBack   = isDown(km.accelBack)   ? 1 : 0;
+        this.actions.fire        = isDown(km.fire);
+        this.actions.net         = isDown(km.net);
+        this.actions.goToBase    = isDown(km.goToBase);
+        this.actions.goToCenter  = isDown(km.goToCenter);
+
+        if (isDown(km.rotateLeft))  { this.physical.rx = -1; this.physical.left = true; }
+        if (isDown(km.rotateRight)) { this.physical.rx =  1; this.physical.right = true; }
+        if (isDown(km.moveUp))      { this.physical.ry = -1; this.physical.up = true; }
+        if (isDown(km.moveDown))    { this.physical.ry =  1; this.physical.down = true; }
+        if (isDown(km.accelFwd))    this.physical.ly = -1;
+        if (isDown(km.accelBack))   this.physical.ly =  1;
+        if (isDown(km.fire))        { this.physical.rt = 1; this.physical.a = true; }
+        if (isDown(km.net))         { this.physical.lt = 1; this.physical.x = true; }
+        if (isDown(km.goToBase))    this.physical.b = true;
+        if (isDown(km.goToCenter))  this.physical.y = true;
+    }
+
+    update() {
+        this.prevActions = {
+            fire: this.actions.fire,
+            net: this.actions.net,
+            goToBase: this.actions.goToBase,
+            goToCenter: this.actions.goToCenter,
+        };
+
+        if (this.gamepadConnected) this.pollGamepad();
+        else this.pollKeyboard();
+
+        this.actionsJustPressed.fire       = this.actions.fire       && !this.prevActions.fire;
+        this.actionsJustPressed.net        = this.actions.net        && !this.prevActions.net;
+        this.actionsJustPressed.goToBase   = this.actions.goToBase   && !this.prevActions.goToBase;
+        this.actionsJustPressed.goToCenter = this.actions.goToCenter && !this.prevActions.goToCenter;
+
+        if (this.actionsJustPressed.goToBase)   this.goToBasePressedTime   = performance.now();
+        if (this.actionsJustPressed.goToCenter) this.goToCenterPressedTime = performance.now();
+    }
+
+    startCapture() {
+        this.captureMode = true;
+        this.capturedInput = null;
+    }
+    endCapture() {
+        this.captureMode = false;
+        const r = this.capturedInput;
+        this.capturedInput = null;
+        return r;
+    }
+}
+
+// ==========================================================
+//  Base
+// ==========================================================
+class Base {
+    constructor() {
+        this.widthMeters  = 10;
+        this.heightMeters = 12;
+        this.pulsePhase = 0;
+        this.rechargeAnim = 0;
+        this.updatePosition();
+    }
+    updatePosition() {
+        this.xMeters = WORLD_WIDTH_METERS - 6;
+        this.yMeters = WORLD_HEIGHT_METERS / 2;
+    }
+    contains(x, y) {
+        return Math.abs(x - this.xMeters) < this.widthMeters / 2 &&
+               Math.abs(y - this.yMeters) < this.heightMeters / 2;
+    }
+    update(dt) {
+        this.pulsePhase += dt * 2;
+        if (this.rechargeAnim > 0) this.rechargeAnim -= dt;
+    }
+    triggerRecharge() {
+        this.rechargeAnim = 1.2;
+    }
+    draw(ctx) {
+        const px = this.xMeters * METERS_TO_PX;
+        const py = this.yMeters * METERS_TO_PX;
+        const w  = this.widthMeters  * METERS_TO_PX;
+        const h  = this.heightMeters * METERS_TO_PX;
+
+        ctx.fillStyle = '#3a3a3a';
+        ctx.fillRect(px - w/2 - 4, py + h/2 - 6, w + 8, 10);
+
+        const grad = ctx.createLinearGradient(px - w/2, 0, px + w/2, 0);
+        grad.addColorStop(0, '#c86020');
+        grad.addColorStop(0.5, '#ffa040');
+        grad.addColorStop(1, '#c86020');
+        ctx.fillStyle = grad;
+        ctx.fillRect(px - w/2, py - h/2 + h * 0.25, w, h * 0.75);
+
+        ctx.fillStyle = '#d07030';
+        ctx.beginPath();
+        ctx.moveTo(px - w/2 - 4, py - h/2 + h * 0.25);
+        ctx.lineTo(px, py - h/2 - h * 0.1);
+        ctx.lineTo(px + w/2 + 4, py - h/2 + h * 0.25);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#7a3010';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#1a1a1a';
+        ctx.fillRect(px - w * 0.25, py, w * 0.5, h * 0.45);
+
+        const stripeH = 6;
+        for (let i = 0; i < 3; i++) {
+            ctx.fillStyle = i % 2 === 0 ? '#ffcc33' : '#1a1a1a';
+            ctx.fillRect(px - w/2, py + h/2 - 6 - (i + 1) * stripeH, w, stripeH);
+        }
+
+        const pulse = 0.5 + 0.5 * Math.sin(this.pulsePhase);
+        ctx.fillStyle = `rgba(255, 220, 80, ${0.4 + pulse * 0.5})`;
+        ctx.beginPath();
+        ctx.arc(px, py - h/2 - h * 0.1, 5, 0, TAU);
+        ctx.fill();
+        ctx.shadowColor = '#ffcc33';
+        ctx.shadowBlur = 15 * pulse;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        ctx.fillStyle = '#fff';
+        ctx.font = `bold ${14 * devicePixelRatio}px Consolas, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('BASE', px, py - h/2 + h * 0.12);
+
+        if (this.rechargeAnim > 0) {
+            const t = 1 - this.rechargeAnim / 1.2;
+            ctx.strokeStyle = `rgba(120, 255, 180, ${1 - t})`;
+            ctx.lineWidth = 3;
+            for (let i = 0; i < 4; i++) {
+                const yy = py + h/2 - t * h * 1.2 - i * 12;
+                ctx.beginPath();
+                ctx.moveTo(px - w/2 - 8, yy);
+                ctx.lineTo(px + w/2 + 8, yy);
+                ctx.stroke();
+            }
+        }
+    }
+}
+
+// ==========================================================
+//  Player
+// ==========================================================
+class Player {
+    constructor() { this.reset(); }
+    reset() {
+        this.xMeters = WORLD_WIDTH_METERS / 2;
+        this.yMeters = WORLD_HEIGHT_METERS / 2;
+        this.vx = 0; this.vy = 0;
+        this.angle = -Math.PI / 2;
+        this.propAngle = 0;
+        this.sizeMeters = 3.2;
+        this.fireCooldown = 0;
+        this.netCooldown = 0;
+        this.alive = true;
+        this.deathAnim = 0;
+    }
+    update(dt, input) {
+        if (!this.alive) {
+            this.deathAnim += dt;
+            return { wantsFire: false, wantsNet: false };
+        }
+        const rot = input.actions.rotateRight - input.actions.rotateLeft;
+        this.angle += rot * ROTATION_SPEED * dt;
+
+        const vert = input.actions.moveDown - input.actions.moveUp;
+        const targetVy = vert * VERTICAL_SPEED_MS;
+        this.vy = lerp(this.vy, targetVy, clamp(dt * 8, 0, 1));
+
+        const accelInput = input.actions.accelFwd - input.actions.accelBack;
+        if (Math.abs(accelInput) > 0.05) {
+            const dirX = Math.cos(this.angle);
+            const dirY = Math.sin(this.angle);
+            this.vx += dirX * accelInput * ACCEL_MS2 * dt;
+            this.vy += dirY * accelInput * ACCEL_MS2 * dt;
+        } else {
+            const dec = ACCEL_MS2 * FRICTION * dt;
+            if (Math.abs(this.vx) <= dec) this.vx = 0;
+            else this.vx -= Math.sign(this.vx) * dec;
+        }
+
+        const mag = Math.hypot(this.vx, this.vy);
+        if (mag > MAX_SPEED_MS) {
+            const k = MAX_SPEED_MS / mag;
+            this.vx *= k; this.vy *= k;
+        }
+
+        this.xMeters += this.vx * dt;
+        this.yMeters += this.vy * dt;
+        if (this.xMeters < -5) this.xMeters = WORLD_WIDTH_METERS + 5;
+        if (this.xMeters > WORLD_WIDTH_METERS + 5) this.xMeters = -5;
+        this.yMeters = clamp(this.yMeters, this.sizeMeters / 2, WORLD_HEIGHT_METERS - this.sizeMeters / 2);
+
+        this.propAngle += dt * 50;
+        this.fireCooldown -= dt;
+        this.netCooldown  -= dt;
+
+        let wantsFire = false, wantsNet = false;
+        if (input.actions.fire && this.fireCooldown <= 0) {
+            this.fireCooldown = FIRE_COOLDOWN;
+            wantsFire = true;
+        }
+        if (input.actions.net && this.netCooldown <= 0) {
+            this.netCooldown = NET_COOLDOWN;
+            wantsNet = true;
+        }
+        return { wantsFire, wantsNet };
+    }
+    applyDirectMovement(targetVx, targetVy, dt) {
+        this.vx = lerp(this.vx, targetVx, clamp(dt * 3, 0, 1));
+        this.vy = lerp(this.vy, targetVy, clamp(dt * 3, 0, 1));
+        const mag = Math.hypot(this.vx, this.vy);
+        if (mag > MAX_SPEED_MS) {
+            const k = MAX_SPEED_MS / mag;
+            this.vx *= k; this.vy *= k;
+        }
+        this.xMeters += this.vx * dt;
+        this.yMeters += this.vy * dt;
+        if (this.xMeters < -5) this.xMeters = WORLD_WIDTH_METERS + 5;
+        if (this.xMeters > WORLD_WIDTH_METERS + 5) this.xMeters = -5;
+        this.yMeters = clamp(this.yMeters, this.sizeMeters / 2, WORLD_HEIGHT_METERS - this.sizeMeters / 2);
+    }
+    get speedKmh() { return Math.hypot(this.vx, this.vy) * MS_TO_KMH; }
+    get altitudeMeters() { return this.yMeters; }
+    getMuzzle() {
+        const off = this.sizeMeters * 0.35;
+        return {
+            x: this.xMeters + Math.cos(this.angle) * off,
+            y: this.yMeters + Math.sin(this.angle) * off,
+            angle: this.angle
+        };
+    }
+    draw(ctx) {
+        if (!this.alive) return;
+        const px = this.xMeters * METERS_TO_PX;
+        const py = this.yMeters * METERS_TO_PX;
+        const s  = this.sizeMeters * METERS_TO_PX;
+
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(this.angle);
+
+        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+        ctx.beginPath();
+        ctx.ellipse(0, s * 0.55, s * 0.55, s * 0.18, 0, 0, TAU);
+        ctx.fill();
+
+        ctx.strokeStyle = '#2a3a4a';
+        ctx.lineWidth = s * 0.08;
+        ctx.lineCap = 'round';
+        const arm = s * 0.55;
+        ctx.beginPath();
+        ctx.moveTo(-arm, -arm); ctx.lineTo(arm, arm);
+        ctx.moveTo( arm, -arm); ctx.lineTo(-arm, arm);
+        ctx.stroke();
+
+        const g = ctx.createRadialGradient(0, 0, s * 0.05, 0, 0, s * 0.3);
+        g.addColorStop(0, '#7ef0c8');
+        g.addColorStop(0.5, '#2aa87a');
+        g.addColorStop(1, '#0f4a3a');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, s * 0.28, s * 0.22, 0, 0, TAU);
+        ctx.fill();
+        ctx.strokeStyle = '#0a2a22';
+        ctx.lineWidth = s * 0.03;
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffe066';
+        ctx.beginPath();
+        ctx.moveTo(s * 0.35, 0);
+        ctx.lineTo(s * 0.22, -s * 0.08);
+        ctx.lineTo(s * 0.22,  s * 0.08);
+        ctx.closePath();
+        ctx.fill();
+
+        const ps = [[-arm,-arm],[arm,-arm],[-arm,arm],[arm,arm]];
+        for (const [x,y] of ps) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.fillStyle = '#1a1a1a';
+            ctx.beginPath();
+            ctx.arc(0, 0, s * 0.08, 0, TAU);
+            ctx.fill();
+            ctx.rotate(this.propAngle);
+            ctx.fillStyle = 'rgba(200,230,255,0.35)';
+            ctx.beginPath();
+            ctx.arc(0, 0, s * 0.18, 0, TAU);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+            ctx.lineWidth = s * 0.025;
+            ctx.beginPath();
+            ctx.moveTo(-s * 0.17, 0); ctx.lineTo(s * 0.17, 0);
+            ctx.moveTo(0, -s * 0.17); ctx.lineTo(0, s * 0.17);
+            ctx.stroke();
+            ctx.restore();
+        }
+        ctx.restore();
+    }
+}
+
+// ==========================================================
+//  HunterBot — MELHORIA 2: Robô Atirador com IA
+// ==========================================================
+class HunterBot {
+    constructor() {
+        this.xMeters = 0;
+        this.yMeters = 0;
+        this.angle = 0;
+        this.sizeMeters = 2.4;
+        this.propAngle = 0;
+        this.orbitAngle = 0;
+        this.orbitRadius = 8; // metros ao redor do jogador
+        this.state = 'ORBITING'; // ORBITING | HUNTING | RETURNING
+        this.target = null;
+        this.fireCooldown = 0;
+        this.bullets = [];
+        this.thrustParticles = [];
+    }
+
+    update(dt, game) {
+        const player = game.player;
+        if (!player.alive) {
+            this.state = 'ORBITING';
+            this.target = null;
+            return;
+        }
+
+        this.propAngle += dt * 60;
+        this.fireCooldown -= dt;
+
+        // Atualiza projéteis do robô
+        for (const b of this.bullets) b.update(dt);
+        this.bullets = this.bullets.filter(b => b.alive);
+
+        // Partículas de propulsão
+        for (const p of this.thrustParticles) {
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.life -= dt;
+        }
+        this.thrustParticles = this.thrustParticles.filter(p => p.life > 0);
+
+        // Encontra alvo dentro da área
+        const area = game.hunterBotArea;
+        const candidates = game.enemies.filter(e => {
+            if (!e.alive || e.captured) return false;
+            const dx = e.xMeters - player.xMeters;
+            const dy = e.yMeters - player.yMeters;
+            return Math.hypot(dx, dy) <= area;
+        });
+
+        // Transições de estado
+        if (this.state === 'ORBITING') {
+            if (candidates.length > 0) {
+                // Pega o mais próximo
+                let best = null, bestDist = Infinity;
+                for (const c of candidates) {
+                    const d = Math.hypot(c.xMeters - this.xMeters, c.yMeters - this.yMeters);
+                    if (d < bestDist) { bestDist = d; best = c; }
+                }
+                this.target = best;
+                this.state = 'HUNTING';
+            }
+        } else if (this.state === 'HUNTING') {
+            // Perdeu o alvo?
+            if (!this.target || !this.target.alive || this.target.captured) {
+                this.target = null;
+                this.state = 'RETURNING';
+            } else {
+                // Alvo saiu da área?
+                const dx = this.target.xMeters - player.xMeters;
+                const dy = this.target.yMeters - player.yMeters;
+                if (Math.hypot(dx, dy) > area * 1.2) {
+                    this.target = null;
+                    this.state = 'RETURNING';
+                }
+            }
+        } else if (this.state === 'RETURNING') {
+            // Retorna à órbita
+            const orbitX = player.xMeters + Math.cos(this.orbitAngle) * this.orbitRadius;
+            const orbitY = player.yMeters + Math.sin(this.orbitAngle) * this.orbitRadius;
+            const dist = Math.hypot(this.xMeters - orbitX, this.yMeters - orbitY);
+            if (dist < 2) {
+                this.state = 'ORBITING';
+            }
+            // Se aparecer novo alvo durante o retorno, retoma caça
+            if (candidates.length > 0) {
+                let best = null, bestDist = Infinity;
+                for (const c of candidates) {
+                    const d = Math.hypot(c.xMeters - this.xMeters, c.yMeters - this.yMeters);
+                    if (d < bestDist) { bestDist = d; best = c; }
+                }
+                this.target = best;
+                this.state = 'HUNTING';
+            }
+        }
+
+        // Comportamento por estado
+        let targetX, targetY;
+        if (this.state === 'ORBITING') {
+            this.orbitAngle += dt * 0.8;
+            targetX = player.xMeters + Math.cos(this.orbitAngle) * this.orbitRadius;
+            targetY = player.yMeters + Math.sin(this.orbitAngle) * this.orbitRadius;
+        } else if (this.state === 'HUNTING') {
+            // Posiciona-se a uma distância ideal do alvo
+            const idealDist = 12;
+            const dx = this.target.xMeters - this.xMeters;
+            const dy = this.target.yMeters - this.yMeters;
+            const dist = Math.hypot(dx, dy);
+            const ang = Math.atan2(dy, dx);
+            // Se muito longe, aproxima; se muito perto, afasta um pouco
+            if (dist > idealDist + 2) {
+                targetX = this.target.xMeters - Math.cos(ang) * idealDist;
+                targetY = this.target.yMeters - Math.sin(ang) * idealDist;
+            } else if (dist < idealDist - 2) {
+                targetX = this.xMeters - Math.cos(ang) * 3;
+                targetY = this.yMeters - Math.sin(ang) * 3;
+            } else {
+                // Mantém posição relativa (strafe)
+                targetX = this.target.xMeters - Math.cos(ang) * idealDist + Math.cos(ang + Math.PI/2) * Math.sin(this.orbitAngle * 2) * 3;
+                targetY = this.target.yMeters - Math.sin(ang) * idealDist + Math.sin(ang + Math.PI/2) * Math.sin(this.orbitAngle * 2) * 3;
+            }
+            // Aponta para o alvo
+            this.angle = ang;
+            // Atira se estiver alinhado e dentro do alcance
+            if (this.fireCooldown <= 0 && dist < 40) {
+                const angDiff = Math.abs(normAngle(ang - this.angle));
+                if (angDiff < 0.2) {
+                    this.fire(game);
+                }
+            }
+        } else if (this.state === 'RETURNING') {
+            const orbitX = player.xMeters + Math.cos(this.orbitAngle) * this.orbitRadius;
+            const orbitY = player.yMeters + Math.sin(this.orbitAngle) * this.orbitRadius;
+            targetX = orbitX;
+            targetY = orbitY;
+        }
+
+        // Move em direção ao alvo (velocidade proporcional à distância)
+        const dx = targetX - this.xMeters;
+        const dy = targetY - this.yMeters;
+        const dist = Math.hypot(dx, dy);
+        const speed = Math.min(MAX_SPEED_MS * 0.9, dist * 2.5);
+        if (dist > 0.5) {
+            const vx = (dx / dist) * speed;
+            const vy = (dy / dist) * speed;
+            this.xMeters += vx * dt;
+            this.yMeters += vy * dt;
+            // Partículas de propulsão (direção oposta ao movimento)
+            if (Math.random() < 0.5) {
+                this.thrustParticles.push({
+                    x: this.xMeters - (dx / dist) * this.sizeMeters * 0.3,
+                    y: this.yMeters - (dy / dist) * this.sizeMeters * 0.3,
+                    vx: -vx * 0.3 + rand(-3, 3),
+                    vy: -vy * 0.3 + rand(-3, 3),
+                    life: 0.3
+                });
+            }
+        }
+
+        // Mantém dentro dos limites
+        this.xMeters = clamp(this.xMeters, 0, WORLD_WIDTH_METERS);
+        this.yMeters = clamp(this.yMeters, 0, WORLD_HEIGHT_METERS);
+
+        // Se em órbita e não caçando, atualiza ângulo para frente do movimento
+        if (this.state === 'ORBITING') {
+            const mvAng = Math.atan2(targetY - this.yMeters, targetX - this.xMeters);
+            this.angle = lerp(this.angle, mvAng, clamp(dt * 5, 0, 1));
+        } else if (this.state === 'RETURNING') {
+            const mvAng = Math.atan2(targetY - this.yMeters, targetX - this.xMeters);
+            this.angle = lerp(this.angle, mvAng, clamp(dt * 5, 0, 1));
+        }
+    }
+
+    fire(game) {
+        this.fireCooldown = 0.25;
+        const off = this.sizeMeters * 0.35;
+        const bx = this.xMeters + Math.cos(this.angle) * off;
+        const by = this.yMeters + Math.sin(this.angle) * off;
+        this.bullets.push(new HunterBullet(bx, by, this.angle));
+        game.audio.playHunterShoot();
+    }
+
+    draw(ctx, game) {
+        // Área de atuação (visualização sutil)
+        if (game.hunterBotEnabled) {
+            const px = game.player.xMeters * METERS_TO_PX;
+            const py = game.player.yMeters * METERS_TO_PX;
+            const r  = game.hunterBotArea * METERS_TO_PX;
+            ctx.save();
+            ctx.strokeStyle = 'rgba(120, 180, 255, 0.25)';
+            ctx.setLineDash([8, 6]);
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(px, py, r, 0, TAU);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+        }
+
+        // Partículas de propulsão
+        for (const p of this.thrustParticles) {
+            const a = clamp(p.life / 0.3, 0, 1);
+            ctx.fillStyle = `rgba(150, 200, 255, ${a * 0.6})`;
+            ctx.beginPath();
+            ctx.arc(p.x * METERS_TO_PX, p.y * METERS_TO_PX, 2 * a + 1, 0, TAU);
+            ctx.fill();
+        }
+
+        // Projéteis do robô
+        for (const b of this.bullets) b.draw(ctx);
+
+        // Drone do robô
+        const px = this.xMeters * METERS_TO_PX;
+        const py = this.yMeters * METERS_TO_PX;
+        const s  = this.sizeMeters * METERS_TO_PX;
+
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(this.angle);
+
+        // Sombra
+        ctx.fillStyle = 'rgba(0,0,0,0.2)';
+        ctx.beginPath();
+        ctx.ellipse(0, s * 0.45, s * 0.45, s * 0.15, 0, 0, TAU);
+        ctx.fill();
+
+        // Braços em X (cor azul/branco - aliado)
+        ctx.strokeStyle = '#4a5a7a';
+        ctx.lineWidth = s * 0.08;
+        ctx.lineCap = 'round';
+        const arm = s * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(-arm, -arm); ctx.lineTo(arm, arm);
+        ctx.moveTo( arm, -arm); ctx.lineTo(-arm, arm);
+        ctx.stroke();
+
+        // Corpo (gradiente azul/ciano)
+        const g = ctx.createRadialGradient(0, 0, s * 0.05, 0, 0, s * 0.3);
+        g.addColorStop(0, '#c0e8ff');
+        g.addColorStop(0.5, '#4a90d0');
+        g.addColorStop(1, '#1a3a6a');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, s * 0.26, s * 0.2, 0, 0, TAU);
+        ctx.fill();
+        ctx.strokeStyle = '#0a1a3a';
+        ctx.lineWidth = s * 0.03;
+        ctx.stroke();
+
+        // Indicador de direção (vermelho - mira)
+        ctx.fillStyle = this.state === 'HUNTING' ? '#ff4040' : '#ff8080';
+        ctx.beginPath();
+        ctx.moveTo(s * 0.32, 0);
+        ctx.lineTo(s * 0.2, -s * 0.07);
+        ctx.lineTo(s * 0.2,  s * 0.07);
+        ctx.closePath();
+        ctx.fill();
+
+        // Hélices
+        const ps = [[-arm,-arm],[arm,-arm],[-arm,arm],[arm,arm]];
+        for (const [x,y] of ps) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.fillStyle = '#1a1a2a';
+            ctx.beginPath();
+            ctx.arc(0, 0, s * 0.08, 0, TAU);
+            ctx.fill();
+            ctx.rotate(this.propAngle);
+            ctx.fillStyle = 'rgba(180, 220, 255, 0.35)';
+            ctx.beginPath();
+            ctx.arc(0, 0, s * 0.17, 0, TAU);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(220, 240, 255, 0.8)';
+            ctx.lineWidth = s * 0.025;
+            ctx.beginPath();
+            ctx.moveTo(-s * 0.16, 0); ctx.lineTo(s * 0.16, 0);
+            ctx.moveTo(0, -s * 0.16); ctx.lineTo(0, s * 0.16);
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        ctx.restore();
+
+        // Indicador de estado acima do robô
+        if (this.state === 'HUNTING') {
+            ctx.fillStyle = '#ff6060';
+            ctx.font = `bold ${10 * devicePixelRatio}px Consolas, monospace`;
+            ctx.textAlign = 'center';
+            ctx.fillText('🎯', px, py - s * 0.8);
+        }
+    }
+}
+
+// Projétil do HunterBot
+class HunterBullet {
+    constructor(x, y, angle) {
+        this.x = x; this.y = y;
+        this.vx = Math.cos(angle) * BULLET_SPEED_MS * 0.9;
+        this.vy = Math.sin(angle) * BULLET_SPEED_MS * 0.9;
+        this.alive = true;
+        this.trail = [];
+    }
+    update(dt) {
+        this.trail.push({ x: this.x, y: this.y });
+        if (this.trail.length > 5) this.trail.shift();
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        if (this.x < -2 || this.x > WORLD_WIDTH_METERS + 2 ||
+            this.y < -2 || this.y > WORLD_HEIGHT_METERS + 2) this.alive = false;
+    }
+    draw(ctx) {
+        for (let i = 0; i < this.trail.length; i++) {
+            const t = this.trail[i];
+            const a = i / this.trail.length;
+            ctx.fillStyle = `rgba(120, 200, 255, ${a * 0.6})`;
+            ctx.beginPath();
+            ctx.arc(t.x * METERS_TO_PX, t.y * METERS_TO_PX, 1.5 + a * 2.5, 0, TAU);
+            ctx.fill();
+        }
+        const px = this.x * METERS_TO_PX;
+        const py = this.y * METERS_TO_PX;
+        ctx.fillStyle = '#a0d8ff';
+        ctx.shadowColor = '#60a0ff';
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(px, py, 3.5, 0, TAU);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+    }
+}
+
+// ==========================================================
+//  Bullet
+// ==========================================================
+class Bullet {
+    constructor(x, y, angle) {
+        this.x = x; this.y = y;
+        this.vx = Math.cos(angle) * BULLET_SPEED_MS;
+        this.vy = Math.sin(angle) * BULLET_SPEED_MS;
+        this.alive = true;
+        this.trail = [];
+    }
+    update(dt) {
+        this.trail.push({ x: this.x, y: this.y });
+        if (this.trail.length > 6) this.trail.shift();
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        if (this.x < -2 || this.x > WORLD_WIDTH_METERS + 2 ||
+            this.y < -2 || this.y > WORLD_HEIGHT_METERS + 2) this.alive = false;
+    }
+    draw(ctx) {
+        for (let i = 0; i < this.trail.length; i++) {
+            const t = this.trail[i];
+            const a = i / this.trail.length;
+            ctx.fillStyle = `rgba(255,240,120,${a * 0.6})`;
+            ctx.beginPath();
+            ctx.arc(t.x * METERS_TO_PX, t.y * METERS_TO_PX, 2 + a * 3, 0, TAU);
+            ctx.fill();
+        }
+        const px = this.x * METERS_TO_PX;
+        const py = this.y * METERS_TO_PX;
+        ctx.fillStyle = '#fff6a0';
+        ctx.shadowColor = '#ffcc33';
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(px, py, 4, 0, TAU);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+    }
+}
+
+// ==========================================================
+//  Net
+// ==========================================================
+class Net {
+    constructor(x, y, angle) {
+        this.x = x; this.y = y;
+        this.vx = Math.cos(angle) * NET_SPEED_MS;
+        this.vy = Math.sin(angle) * NET_SPEED_MS;
+        this.radius = 0.3;
+        this.maxRadius = 2.8;
+        this.alive = true;
+        this.age = 0;
+    }
+    update(dt) {
+        this.age += dt;
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        this.radius = Math.min(this.maxRadius, 0.3 + this.age * 4.5);
+        if (this.x < -5 || this.x > WORLD_WIDTH_METERS + 5 ||
+            this.y < -5 || this.y > WORLD_HEIGHT_METERS + 5) this.alive = false;
+    }
+    draw(ctx) {
+        const px = this.x * METERS_TO_PX;
+        const py = this.y * METERS_TO_PX;
+        const r  = this.radius * METERS_TO_PX;
+        ctx.strokeStyle = 'rgba(120, 220, 255, 0.9)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, TAU);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(180, 240, 255, 0.75)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        const n = 6;
+        for (let i = 0; i < n; i++) {
+            const a = (i / n) * Math.PI;
+            ctx.moveTo(px + Math.cos(a) * r, py + Math.sin(a) * r);
+            ctx.lineTo(px - Math.cos(a) * r, py - Math.sin(a) * r);
+        }
+        for (let k = 1; k <= 3; k++) {
+            ctx.moveTo(px + r * k / 4, py);
+            ctx.arc(px, py, r * k / 4, 0, TAU);
+        }
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(200, 240, 255, 0.5)';
+        ctx.beginPath();
+        ctx.arc(px, py, r * 0.15, 0, TAU);
+        ctx.fill();
+    }
+}
+
+// ==========================================================
+//  Enemy
+// ==========================================================
+class Enemy {
+    constructor(fromLeft) {
+        this.fromLeft = fromLeft;
+        this.xMeters = fromLeft ? -2 : WORLD_WIDTH_METERS + 2;
+        this.yMeters = rand(8, WORLD_HEIGHT_METERS - 8);
+        this.baseY = this.yMeters;
+        this.vx = (fromLeft ? 1 : -1) * rand(ENEMY_BASE_SPEED * 0.7, ENEMY_BASE_SPEED * 1.3);
+        this.waveAmp  = rand(0, 6);
+        this.waveFreq = rand(1.2, 2.5);
+        this.phase = rand(0, TAU);
+        this.t = 0;
+        this.alive = true;
+        this.propAngle = 0;
+        this.sizeMeters = 2.6;
+        this.captured = false;
+        this.captureAnim = 0;
+        this.netFalling = false;
+        this.netFallProgress = 0;
+    }
+    update(dt) {
+        if (this.captured) {
+            this.captureAnim += dt;
+            if (this.netFalling) {
+                this.netFallProgress += dt * 1.8;
+                if (this.netFallProgress >= 1) this.netFalling = false;
+            }
+            if (this.captureAnim > 1.0) this.alive = false;
+            return;
+        }
+        this.t += dt;
+        this.xMeters += this.vx * dt;
+        this.yMeters = this.baseY + Math.sin(this.t * this.waveFreq + this.phase) * this.waveAmp;
+        this.yMeters = clamp(this.yMeters, 3, WORLD_HEIGHT_METERS - 3);
+        this.propAngle += dt * 55;
+        if (this.xMeters < -5 || this.xMeters > WORLD_WIDTH_METERS + 5) this.alive = false;
+    }
+    startNetCapture() {
+        this.captured = true;
+        this.captureAnim = 0;
+        this.netFalling = true;
+        this.netFallProgress = 0;
+    }
+    draw(ctx) {
+        const px = this.xMeters * METERS_TO_PX;
+        const py = this.yMeters * METERS_TO_PX;
+        const s  = this.sizeMeters * METERS_TO_PX;
+
+        if (this.captured) {
+            if (this.netFalling) {
+                const t = this.netFallProgress;
+                const startY = py - 40 * METERS_TO_PX;
+                const netY = lerp(startY, py, t);
+                const netSize = s * (0.5 + t * 1.2);
+                const alpha = 0.4 + t * 0.5;
+                ctx.save();
+                ctx.globalAlpha = alpha;
+                ctx.strokeStyle = '#78dcff';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(px, netY, netSize, 0, TAU);
+                ctx.stroke();
+                ctx.strokeStyle = 'rgba(180, 240, 255, 0.85)';
+                ctx.lineWidth = 1.2;
+                ctx.beginPath();
+                for (let i = 0; i < 6; i++) {
+                    const a = (i / 6) * Math.PI;
+                    ctx.moveTo(px + Math.cos(a) * netSize, netY + Math.sin(a) * netSize);
+                    ctx.lineTo(px - Math.cos(a) * netSize, netY - Math.sin(a) * netSize);
+                }
+                for (let k = 1; k <= 2; k++) {
+                    ctx.moveTo(px + netSize * k / 3, netY);
+                    ctx.arc(px, netY, netSize * k / 3, 0, TAU);
+                }
+                ctx.stroke();
+                ctx.strokeStyle = 'rgba(200, 220, 255, 0.6)';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(px, 0);
+                ctx.lineTo(px, netY - netSize);
+                ctx.stroke();
+                ctx.restore();
+            }
+            const t = Math.min(1, this.captureAnim / 0.6);
+            const r = s * (1 - t * 0.6);
+            ctx.globalAlpha = 1 - t * 0.5;
+            ctx.strokeStyle = '#78dcff';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(px, py, r, 0, TAU);
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(180, 240, 255, 0.8)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            for (let i = 0; i < 6; i++) {
+                const a = (i / 6) * Math.PI;
+                ctx.moveTo(px + Math.cos(a) * r, py + Math.sin(a) * r);
+                ctx.lineTo(px - Math.cos(a) * r, py - Math.sin(a) * r);
+            }
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+            return;
+        }
+
+        ctx.save();
+        ctx.translate(px, py);
+
+        ctx.strokeStyle = '#3a1a1a';
+        ctx.lineWidth = s * 0.08;
+        ctx.lineCap = 'round';
+        const arm = s * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(-arm, -arm); ctx.lineTo(arm, arm);
+        ctx.moveTo( arm, -arm); ctx.lineTo(-arm, arm);
+        ctx.stroke();
+
+        const g = ctx.createRadialGradient(0, 0, s * 0.05, 0, 0, s * 0.3);
+        g.addColorStop(0, '#ff8080');
+        g.addColorStop(0.6, '#c8202a');
+        g.addColorStop(1, '#5a0a10');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.26, 0, TAU);
+        ctx.fill();
+        ctx.strokeStyle = '#2a0005';
+        ctx.lineWidth = s * 0.03;
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffe066';
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.06, 0, TAU);
+        ctx.fill();
+
+        const ps = [[-arm,-arm],[arm,-arm],[-arm,arm],[arm,arm]];
+        for (const [x,y] of ps) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.fillStyle = '#1a0808';
+            ctx.beginPath();
+            ctx.arc(0, 0, s * 0.08, 0, TAU);
+            ctx.fill();
+            ctx.rotate(this.propAngle);
+            ctx.fillStyle = 'rgba(255,180,180,0.35)';
+            ctx.beginPath();
+            ctx.arc(0, 0, s * 0.17, 0, TAU);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(255,220,220,0.8)';
+            ctx.lineWidth = s * 0.025;
+            ctx.beginPath();
+            ctx.moveTo(-s * 0.16, 0); ctx.lineTo(s * 0.16, 0);
+            ctx.moveTo(0, -s * 0.16); ctx.lineTo(0, s * 0.16);
+            ctx.stroke();
+            ctx.restore();
+        }
+        ctx.restore();
+    }
+}
+
+// ==========================================================
+//  Particle
+// ==========================================================
+class Particle {
+    constructor(x, y, color) {
+        const ang = rand(0, TAU);
+        const sp  = rand(10, 60);
+        this.x = x; this.y = y;
+        this.vx = Math.cos(ang) * sp;
+        this.vy = Math.sin(ang) * sp;
+        this.life = rand(0.4, 1.0);
+        this.maxLife = this.life;
+        this.size = rand(0.25, 0.8);
+        this.color = color || (Math.random() < 0.5 ? '#ffb040' : '#ff5030');
+        this.alive = true;
+    }
+    update(dt) {
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        this.vx *= 0.92;
+        this.vy *= 0.92;
+        this.life -= dt;
+        if (this.life <= 0) this.alive = false;
+    }
+    draw(ctx) {
+        const a = clamp(this.life / this.maxLife, 0, 1);
+        const r = this.size * METERS_TO_PX * (1 + (1 - a) * 0.8);
+        ctx.fillStyle = this.color;
+        ctx.globalAlpha = a;
+        ctx.beginPath();
+        ctx.arc(this.x * METERS_TO_PX, this.y * METERS_TO_PX, r, 0, TAU);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+    }
+}
+
+// ==========================================================
+//  Cloud
+// ==========================================================
+class Cloud {
+    constructor() { this.reset(true); }
+    reset(initial = false) {
+        this.x = initial ? rand(0, WORLD_WIDTH_METERS) : WORLD_WIDTH_METERS + rand(5, 20);
+        this.y = rand(5, WORLD_HEIGHT_METERS - 5);
+        this.speed = rand(1.5, 4);
+        this.scale = rand(0.7, 1.6);
+        this.alpha = rand(0.25, 0.55);
+    }
+    update(dt) {
+        this.x -= this.speed * dt;
+        if (this.x < -15) this.reset();
+    }
+    draw(ctx) {
+        const px = this.x * METERS_TO_PX;
+        const py = this.y * METERS_TO_PX;
+        const s  = this.scale * METERS_TO_PX;
+        ctx.fillStyle = `rgba(255,255,255,${this.alpha})`;
+        ctx.beginPath();
+        ctx.arc(px,        py,        s * 1.2, 0, TAU);
+        ctx.arc(px + s*1.3, py - s*0.2, s * 1.0, 0, TAU);
+        ctx.arc(px - s*1.2, py + s*0.1, s * 0.9, 0, TAU);
+        ctx.arc(px + s*0.4, py + s*0.7, s * 0.8, 0, TAU);
+        ctx.fill();
+    }
+}
+
+// ==========================================================
+//  Slider
+// ==========================================================
+class Slider {
+    constructor(opts) {
+        this.x = opts.x; this.y = opts.y;
+        this.w = opts.w; this.h = opts.h || 14;
+        this.min = opts.min; this.max = opts.max;
+        this.value = opts.value;
+        this.step = opts.step || 1;
+        this.color = opts.color || '#4af';
+        this.onChange = opts.onChange || (() => {});
+        this.unit = opts.unit || '';
+    }
+    containsCSS(mx, my) {
+        const dpr = devicePixelRatio;
+        const x = this.x / dpr, y = this.y / dpr;
+        const w = this.w / dpr, h = this.h / dpr;
+        return mx >= x - 8 && mx <= x + w + 8 && my >= y - 12 && my <= y + h + 12;
+    }
+    setValueFromCSS(mx) {
+        const dpr = devicePixelRatio;
+        const x = this.x / dpr;
+        const w = this.w / dpr;
+        const t = clamp((mx - x) / w, 0, 1);
+        let v = this.min + t * (this.max - this.min);
+        v = Math.round(v / this.step) * this.step;
+        this.value = clamp(v, this.min, this.max);
+        this.onChange(this.value);
+    }
+    draw(ctx) {
+        const x = this.x, y = this.y, w = this.w, h = this.h;
+        ctx.fillStyle = 'rgba(20, 40, 70, 0.8)';
+        ctx.strokeStyle = this.color;
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, x, y, w, h, h/2);
+        ctx.fill(); ctx.stroke();
+        const t = (this.value - this.min) / (this.max - this.min);
+        ctx.fillStyle = this.color;
+        roundRect(ctx, x, y, w * t, h, h/2);
+        ctx.fill();
+        const tx = x + w * t;
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(tx, y + h/2, h * 0.9, 0, TAU);
+        ctx.fill();
+        ctx.strokeStyle = this.color;
+        ctx.stroke();
+    }
+}
+
+// ==========================================================
+//  Checkbox
+// ==========================================================
+class Checkbox {
+    constructor(opts) {
+        this.x = opts.x; this.y = opts.y;
+        this.size = opts.size || 18;
+        this.checked = !!opts.checked;
+        this.color = opts.color || '#4af';
+        this.onChange = opts.onChange || (() => {});
+    }
+    containsCSS(mx, my) {
+        const dpr = devicePixelRatio;
+        const x = this.x / dpr, y = this.y / dpr;
+        const s = this.size / dpr;
+        return mx >= x - 4 && mx <= x + s + 4 && my >= y - 4 && my <= y + s + 4;
+    }
+    toggle() {
+        this.checked = !this.checked;
+        this.onChange(this.checked);
+    }
+    draw(ctx) {
+        const x = this.x, y = this.y, s = this.size;
+        ctx.fillStyle = this.checked ? this.color : 'rgba(20, 40, 70, 0.8)';
+        ctx.strokeStyle = this.color;
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, x, y, s, s, 3);
+        ctx.fill(); ctx.stroke();
+        if (this.checked) {
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(x + s * 0.22, y + s * 0.5);
+            ctx.lineTo(x + s * 0.45, y + s * 0.72);
+            ctx.lineTo(x + s * 0.78, y + s * 0.28);
+            ctx.stroke();
+        }
+    }
+}
+
+// ==========================================================
+//  GameControllerVisual
+// ==========================================================
+class GameControllerVisual {
+    draw(ctx, state) {
+        const pad = 18 * devicePixelRatio;
+        const w = 260 * devicePixelRatio;
+        const h = 150 * devicePixelRatio;
+        const x0 = pad;
+        const y0 = H - h - pad;
+
+        ctx.save();
+        ctx.translate(x0, y0);
+
+        ctx.fillStyle = 'rgba(0, 20, 40, 0.55)';
+        ctx.strokeStyle = '#4af';
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, 0, 0, w, h, 14);
+        ctx.fill(); ctx.stroke();
+
+        const cx = w / 2, cy = h / 2;
+        const bw = w * 0.78, bh = h * 0.55;
+
+        ctx.strokeStyle = '#8fd4ff';
+        ctx.lineWidth = 2;
+        ctx.fillStyle = 'rgba(30, 60, 90, 0.6)';
+        ctx.beginPath();
+        ctx.moveTo(cx - bw/2, cy - bh/2);
+        ctx.lineTo(cx + bw/2, cy - bh/2);
+        ctx.quadraticCurveTo(cx + bw/2 + 10, cy, cx + bw/2, cy + bh/2);
+        ctx.lineTo(cx - bw/2, cy + bh/2);
+        ctx.quadraticCurveTo(cx - bw/2 - 10, cy, cx - bw/2, cy - bh/2);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+
+        const trigW = w * 0.18, trigH = h * 0.12;
+        drawTrigger(ctx, cx - bw/2 + 10, 6, trigW, trigH, state.lt, 'LT');
+        drawTrigger(ctx, cx + bw/2 - trigW - 10, 6, trigW, trigH, state.rt, 'RT');
+
+        const lsX = cx - bw * 0.28, lsY = cy + bh * 0.05;
+        drawJoystick(ctx, lsX, lsY, h * 0.18, state.lx, state.ly);
+        const rsX = cx + bw * 0.28, rsY = cy + bh * 0.05;
+        drawJoystick(ctx, rsX, rsY, h * 0.18, state.rx, state.ry);
+
+        const dpX = cx - bw * 0.48, dpY = cy + bh * 0.05;
+        drawDpad(ctx, dpX, dpY, h * 0.12, state.up, state.down, state.left, state.right);
+
+        const fbX = cx + bw * 0.48, fbY = cy + bh * 0.05;
+        drawFaceButtons(ctx, fbX, fbY, h * 0.13, state.y, state.x, state.b, state.a);
+
+        const cbY = cy - bh * 0.15;
+        drawSmallBtn(ctx, cx - 18, cbY, 10, 5, state.back);
+        drawSmallBtn(ctx, cx + 8,  cbY, 10, 5, state.start);
+
+        drawBumper(ctx, cx - bw/2 + 4, cy - bh/2 - 4, w * 0.18, 6, state.lb, 'LB');
+        drawBumper(ctx, cx + bw/2 - w*0.18 - 4, cy - bh/2 - 4, w * 0.18, 6, state.rb, 'RB');
+
+        ctx.restore();
+    }
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+    if (w < 0) w = 0;
+    r = Math.min(r, w/2, h/2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y,     x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x,     y + h, r);
+    ctx.arcTo(x,     y + h, x,     y,     r);
+    ctx.arcTo(x,     y,     x + w, y,     r);
+    ctx.closePath();
+}
+function drawJoystick(ctx, cx, cy, r, nx, ny) {
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#6ac0ff'; ctx.lineWidth = 1.5; ctx.stroke();
+    const ox = cx + nx * r * 0.6;
+    const oy = cy + ny * r * 0.6;
+    const active = (nx * nx + ny * ny) > 0.02;
+    ctx.fillStyle = active ? '#ffe066' : '#cfe9ff';
+    ctx.beginPath(); ctx.arc(ox, oy, r * 0.55, 0, TAU); ctx.fill();
+    ctx.strokeStyle = active ? '#ffb020' : '#8fd4ff';
+    ctx.stroke();
+}
+function drawTrigger(ctx, x, y, w, h, value, label) {
+    const active = value > 0.05;
+    ctx.fillStyle = active ? `rgba(255,200,60,${0.4 + value * 0.6})` : 'rgba(80,120,160,0.5)';
+    roundRect(ctx, x, y, w, h, 3);
+    ctx.fill();
+    ctx.strokeStyle = active ? '#ffcc33' : '#6ac0ff';
+    ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.fillStyle = active ? '#ffcc33' : '#6ac0ff';
+    ctx.fillRect(x + 2, y + h - 3, (w - 4) * value, 2);
+    ctx.fillStyle = '#e8f4ff';
+    ctx.font = `${h * 0.7}px Consolas, monospace`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + w/2, y + h/2);
+}
+function drawBumper(ctx, x, y, w, h, active, label) {
+    ctx.fillStyle = active ? 'rgba(255,200,60,0.8)' : 'rgba(80,120,160,0.5)';
+    roundRect(ctx, x, y, w, h, 2);
+    ctx.fill();
+    ctx.strokeStyle = active ? '#ffcc33' : '#6ac0ff';
+    ctx.stroke();
+    ctx.fillStyle = '#e8f4ff';
+    ctx.font = `${h * 1.4}px Consolas, monospace`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + w/2, y + h/2 + 1);
+}
+function drawDpad(ctx, cx, cy, r, up, down, left, right) {
+    const s = r * 0.5;
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#6ac0ff'; ctx.lineWidth = 1.2; ctx.stroke();
+    const segs = [
+        { x: cx, y: cy - s*0.9, on: up },
+        { x: cx, y: cy + s*0.9, on: down },
+        { x: cx - s*0.9, y: cy, on: left },
+        { x: cx + s*0.9, y: cy, on: right },
+    ];
+    for (const sg of segs) {
+        ctx.fillStyle = sg.on ? '#ffe066' : '#2a4a6a';
+        ctx.fillRect(sg.x - s*0.35, sg.y - s*0.35, s*0.7, s*0.7);
+    }
+}
+function drawFaceButtons(ctx, cx, cy, r, yOn, xOn, bOn, aOn) {
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#6ac0ff'; ctx.lineWidth = 1.2; ctx.stroke();
+    const off = r * 0.55;
+    const rad = r * 0.28;
+    const btns = [
+        { x: cx,      y: cy - off, on: yOn, color: '#ffe066', label: 'Y' },
+        { x: cx - off, y: cy,      on: xOn, color: '#66e0ff', label: 'X' },
+        { x: cx + off, y: cy,      on: bOn, color: '#ff6060', label: 'B' },
+        { x: cx,      y: cy + off, on: aOn, color: '#80ff80', label: 'A' },
+    ];
+    for (const b of btns) {
+        ctx.fillStyle = b.on ? b.color : '#2a4a6a';
+        ctx.beginPath(); ctx.arc(b.x, b.y, rad, 0, TAU); ctx.fill();
+        ctx.strokeStyle = b.on ? '#fff' : '#6ac0ff';
+        ctx.stroke();
+        ctx.fillStyle = b.on ? '#000' : '#cfe9ff';
+        ctx.font = `${rad * 1.2}px Consolas, monospace`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(b.label, b.x, b.y + 1);
+    }
+}
+function drawSmallBtn(ctx, x, y, w, h, active) {
+    ctx.fillStyle = active ? '#ffe066' : 'rgba(80,120,160,0.5)';
+    roundRect(ctx, x, y, w, h, 2);
+    ctx.fill();
+    ctx.strokeStyle = active ? '#ffcc33' : '#6ac0ff';
+    ctx.stroke();
+}
+
+// ==========================================================
+//  HUD
+// ==========================================================
+class HUD {
+    constructor() {
+        this.settingsBtn = { x: 0, y: 0, r: 0 };
+        this.restartBtn  = { x: 0, y: 0, w: 0, h: 0 };
+        this.restartHover = false;
+    }
+    draw(ctx, game) {
+        const dpr = devicePixelRatio;
+        const pad = 18 * dpr;
+        const fs  = 14 * dpr;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(0, 20, 40, 0.55)';
+        ctx.strokeStyle = '#4af';
+        ctx.lineWidth = 1.5;
+        const lw = 280 * dpr, lh = 140 * dpr;
+        roundRect(ctx, pad, pad, lw, lh, 10);
+        ctx.fill(); ctx.stroke();
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.font = `${fs}px Consolas, monospace`;
+
+        const lines = [
+            ['Área',      `${WORLD_WIDTH_METERS.toFixed(0)}m x ${WORLD_HEIGHT_METERS}m`],
+            ['Veloc.',    `${game.player.speedKmh.toFixed(0)} km/h`],
+            ['Máx',       `140 km/h`],
+            ['Altitude',  `${game.player.altitudeMeters.toFixed(1)} m`],
+            ['Pontos',    `${game.score}`],
+        ];
+        for (let i = 0; i < lines.length; i++) {
+            const [k, v] = lines[i];
+            ctx.fillStyle = '#9fd8ff';
+            ctx.fillText(k, pad + 12, pad + 12 + i * (fs + 6));
+            ctx.fillStyle = i === 1 ? '#ffe066' : '#e8f4ff';
+            ctx.fillText(v, pad + 110, pad + 12 + i * (fs + 6));
+        }
+        ctx.restore();
+
+        this.drawTopRight(ctx, game);
+        this.drawChargeBar(ctx, game);
+        this.drawStatusMessages(ctx, game);
+
+        if (game.gameOver) this.drawGameOver(ctx, game);
+    }
+    drawTopRight(ctx, game) {
+        const dpr = devicePixelRatio;
+        const pad = 18 * dpr;
+        const fs  = 12 * dpr;
+        const w   = 340 * dpr;
+        // MELHORIA 1+2: aumentei a altura do painel para acomodar novos controles
+        const h   = 470 * dpr;
+        const x0  = W - w - pad;
+        const y0  = pad;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(0, 20, 40, 0.55)';
+        ctx.strokeStyle = '#4af';
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, x0, y0, w, h, 10);
+        ctx.fill(); ctx.stroke();
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.font = `${fs}px Consolas, monospace`;
+
+        const inp = game.input;
+        const connected = inp.gamepadConnected;
+        const icon = connected ? '🎮' : '⚠️';
+        const statusText = connected ? `Conectado: G6 (X-input)` : `Controle não detectado`;
+        const connText = connected ? `Conexão: ${inp.connectionType}` : 'Use teclado (fallback)';
+
+        ctx.fillStyle = connected ? '#80ff80' : '#ff8080';
+        ctx.fillText(`${icon} ${statusText}`, x0 + 12, y0 + 10);
+        ctx.fillStyle = '#9fd8ff';
+        ctx.fillText(connText, x0 + 12, y0 + 10 + fs + 3);
+
+        const btnR = 14 * dpr;
+        const btnX = x0 + w - btnR - 12;
+        const btnY = y0 + 18;
+        this.settingsBtn.x = btnX;
+        this.settingsBtn.y = btnY;
+        this.settingsBtn.r = btnR;
+        drawGear(ctx, btnX, btnY, btnR, game.settingsHover);
+
+        let cy = y0 + 10 + (fs + 3) * 2 + 8;
+
+        // MELHORIA 1: Tamanho da Escala do Mundo (ACIMA do Volume)
+        ctx.fillStyle = '#c0e0ff';
+        ctx.font = `bold ${fs}px Consolas, monospace`;
+        ctx.fillText(`Escala do Mundo: ${game.worldScale} m`, x0 + 12, cy);
+        cy += fs + 4;
+        ctx.font = `${fs}px Consolas, monospace`;
+        game.worldScaleSlider.x = x0 + 12;
+        game.worldScaleSlider.y = cy;
+        game.worldScaleSlider.w = w - 24;
+        game.worldScaleSlider.draw(ctx);
+        cy += game.worldScaleSlider.h + 14;
+
+        // Volume
+        ctx.fillStyle = '#9fd8ff';
+        ctx.fillText(`Volume: ${Math.round(game.audio.volume * 100)}%`, x0 + 12, cy);
+        cy += fs + 4;
+        game.volumeSlider.x = x0 + 12;
+        game.volumeSlider.y = cy;
+        game.volumeSlider.w = w - 24;
+        game.volumeSlider.draw(ctx);
+        cy += game.volumeSlider.h + 14;
+
+        // Redes por carga
+        ctx.fillStyle = '#9fd8ff';
+        ctx.fillText(`Redes por carga: ${game.netsPerLoad}`, x0 + 12, cy);
+        cy += fs + 4;
+        game.netsPerLoadSlider.x = x0 + 12;
+        game.netsPerLoadSlider.y = cy;
+        game.netsPerLoadSlider.w = w - 24;
+        game.netsPerLoadSlider.draw(ctx);
+        cy += game.netsPerLoadSlider.h + 14;
+
+        // Tiro automático
+        game.autoFireCheckbox.x = x0 + 12;
+        game.autoFireCheckbox.y = cy;
+        game.autoFireCheckbox.draw(ctx);
+        ctx.fillStyle = '#cfe9ff';
+        ctx.fillText('Tiro Automático', x0 + 12 + game.autoFireCheckbox.size + 6, cy + 1);
+        cy += game.autoFireCheckbox.size + 4;
+        ctx.fillStyle = '#9fd8ff';
+        ctx.font = `${fs * 0.9}px Consolas, monospace`;
+        ctx.fillText(`Alcance: ${game.autoFireRange} m`, x0 + 12 + game.autoFireCheckbox.size + 6, cy);
+        cy += fs * 0.9 + 4;
+        game.autoFireRangeSlider.x = x0 + 12 + game.autoFireCheckbox.size + 6;
+        game.autoFireRangeSlider.y = cy;
+        game.autoFireRangeSlider.w = w - 24 - (game.autoFireCheckbox.size + 6);
+        game.autoFireRangeSlider.draw(ctx);
+        cy += game.autoFireRangeSlider.h + 12;
+
+        // Rede automática
+        ctx.font = `${fs}px Consolas, monospace`;
+        game.autoNetCheckbox.x = x0 + 12;
+        game.autoNetCheckbox.y = cy;
+        game.autoNetCheckbox.draw(ctx);
+        ctx.fillStyle = '#cfe9ff';
+        ctx.fillText('Rede Automática', x0 + 12 + game.autoNetCheckbox.size + 6, cy + 1);
+        cy += game.autoNetCheckbox.size + 4;
+        ctx.fillStyle = '#9fd8ff';
+        ctx.font = `${fs * 0.9}px Consolas, monospace`;
+        ctx.fillText(`Alcance: ${game.autoNetRange} m`, x0 + 12 + game.autoNetCheckbox.size + 6, cy);
+        cy += fs * 0.9 + 4;
+        game.autoNetRangeSlider.x = x0 + 12 + game.autoNetCheckbox.size + 6;
+        game.autoNetRangeSlider.y = cy;
+        game.autoNetRangeSlider.w = w - 24 - (game.autoNetCheckbox.size + 6);
+        game.autoNetRangeSlider.draw(ctx);
+        cy += game.autoNetRangeSlider.h + 12;
+
+        // Desvio automático
+        ctx.font = `${fs}px Consolas, monospace`;
+        game.autoDodgeCheckbox.x = x0 + 12;
+        game.autoDodgeCheckbox.y = cy;
+        game.autoDodgeCheckbox.draw(ctx);
+        ctx.fillStyle = '#cfe9ff';
+        ctx.fillText('Desvio Automático', x0 + 12 + game.autoDodgeCheckbox.size + 6, cy + 1);
+        cy += game.autoDodgeCheckbox.size + 4;
+        ctx.fillStyle = '#9fd8ff';
+        ctx.font = `${fs * 0.9}px Consolas, monospace`;
+        ctx.fillText(`Alcance: ${game.autoDodgeRange} m`, x0 + 12 + game.autoDodgeCheckbox.size + 6, cy);
+        cy += fs * 0.9 + 4;
+        game.autoDodgeRangeSlider.x = x0 + 12 + game.autoDodgeCheckbox.size + 6;
+        game.autoDodgeRangeSlider.y = cy;
+        game.autoDodgeRangeSlider.w = w - 24 - (game.autoDodgeCheckbox.size + 6);
+        game.autoDodgeRangeSlider.draw(ctx);
+        cy += game.autoDodgeRangeSlider.h + 12;
+
+        // MELHORIA 2: Robô Atirador (ABAIXO do Desvio Automático)
+        ctx.font = `${fs}px Consolas, monospace`;
+        game.hunterBotCheckbox.x = x0 + 12;
+        game.hunterBotCheckbox.y = cy;
+        game.hunterBotCheckbox.draw(ctx);
+        ctx.fillStyle = '#cfe9ff';
+        ctx.fillText('🤖 Robô Atirador', x0 + 12 + game.hunterBotCheckbox.size + 6, cy + 1);
+        cy += game.hunterBotCheckbox.size + 4;
+        ctx.fillStyle = '#9fd8ff';
+        ctx.font = `${fs * 0.9}px Consolas, monospace`;
+        ctx.fillText(`Área de Atuação: ${game.hunterBotArea} m`, x0 + 12 + game.hunterBotCheckbox.size + 6, cy);
+        cy += fs * 0.9 + 4;
+        game.hunterBotAreaSlider.x = x0 + 12 + game.hunterBotCheckbox.size + 6;
+        game.hunterBotAreaSlider.y = cy;
+        game.hunterBotAreaSlider.w = w - 24 - (game.hunterBotCheckbox.size + 6);
+        game.hunterBotAreaSlider.draw(ctx);
+
+        ctx.restore();
+    }
+    drawChargeBar(ctx, game) {
+        const dpr = devicePixelRatio;
+        const barW = 420 * dpr;
+        const barH = 22 * dpr;
+        const x = W / 2 - barW / 2;
+        const y = H - 60 * dpr;
+        const fs = 13 * dpr;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(0, 20, 40, 0.6)';
+        ctx.strokeStyle = '#4af';
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, x - 10, y - 28 * dpr, barW + 20, barH + 46 * dpr, 10);
+        ctx.fill(); ctx.stroke();
+
+        ctx.fillStyle = '#9fd8ff';
+        ctx.font = `${fs}px Consolas, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(`Carga: ${game.netsStock}/${game.netsPerLoad}`, W / 2, y - 22 * dpr);
+
+        ctx.fillStyle = 'rgba(20, 40, 70, 0.8)';
+        roundRect(ctx, x, y, barW, barH, barH / 2);
+        ctx.fill();
+        ctx.strokeStyle = '#4af';
+        ctx.stroke();
+
+        const progress = game.netsPerLoad > 0 ? game.netsStock / game.netsPerLoad : 0;
+        let color;
+        if (progress > 0.6) color = '#6fc070';
+        else if (progress > 0.3) color = '#f0c040';
+        else color = '#f06040';
+
+        ctx.fillStyle = color;
+        roundRect(ctx, x, y, barW * progress, barH, barH / 2);
+        ctx.fill();
+
+        ctx.restore();
+    }
+    drawStatusMessages(ctx, game) {
+        const dpr = devicePixelRatio;
+        const fs = 15 * dpr;
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold ${fs}px Consolas, monospace`;
+
+        if (game.netsStock === 0 && game.player.alive) {
+            const blink = Math.floor(performance.now() / 400) % 2 === 0;
+            if (blink) {
+                ctx.fillStyle = '#ff6060';
+                ctx.fillText('VÁ ATÉ A BASE PARA REABASTECER!', W / 2, H - 120 * dpr);
+            }
+        }
+
+        if (game.autoReturnMode) {
+            ctx.fillStyle = '#ffe066';
+            ctx.fillText('RETORNANDO À BASE...', W / 2, 80 * dpr);
+        }
+        if (game.goToCenterMode) {
+            ctx.fillStyle = '#80e0ff';
+            ctx.fillText('INDO PARA O CENTRO...', W / 2, 110 * dpr);
+        }
+
+        if (game.autoDodgeEnabled && game.player.alive) {
+            const blink = 0.5 + 0.5 * Math.sin(performance.now() / 200);
+            ctx.fillStyle = `rgba(120, 220, 255, ${0.5 + blink * 0.5})`;
+            ctx.font = `bold ${fs * 0.9}px Consolas, monospace`;
+            ctx.textAlign = 'left';
+            ctx.fillText('🛡 DESVIO ATIVO', 20 * dpr, H - 180 * dpr);
+        }
+
+        // MELHORIA 2: indicador do Robô Atirador
+        if (game.hunterBotEnabled && game.player.alive) {
+            const blink = 0.5 + 0.5 * Math.sin(performance.now() / 250);
+            ctx.fillStyle = `rgba(160, 220, 255, ${0.6 + blink * 0.4})`;
+            ctx.font = `bold ${fs * 0.9}px Consolas, monospace`;
+            ctx.textAlign = 'left';
+            const stateText = game.hunterBot.state === 'HUNTING' ? '🤖 ROBÔ: CAÇANDO' : '🤖 ROBÔ: PATRULHANDO';
+            ctx.fillText(stateText, 20 * dpr, H - 210 * dpr);
+        }
+
+        ctx.restore();
+    }
+    drawGameOver(ctx, game) {
+        const dpr = devicePixelRatio;
+        ctx.save();
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        ctx.fillStyle = '#ff6060';
+        ctx.font = `bold ${60 * dpr}px Consolas, monospace`;
+        ctx.fillText('DRONE DESTRUÍDO!', W / 2, H / 2 - 80 * dpr);
+
+        ctx.fillStyle = '#ffe066';
+        ctx.font = `${30 * dpr}px Consolas, monospace`;
+        ctx.fillText(`Pontuação Final: ${game.score}`, W / 2, H / 2 - 10 * dpr);
+
+        const bw = 320 * dpr, bh = 60 * dpr;
+        const bx = W / 2 - bw / 2;
+        const by = H / 2 + 50 * dpr;
+        this.restartBtn.x = bx;
+        this.restartBtn.y = by;
+        this.restartBtn.w = bw;
+        this.restartBtn.h = bh;
+
+        ctx.fillStyle = this.restartHover ? '#3a9a7a' : '#2a7a5a';
+        ctx.strokeStyle = '#6fc';
+        ctx.lineWidth = 2;
+        roundRect(ctx, bx, by, bw, bh, 10);
+        ctx.fill(); ctx.stroke();
+
+        ctx.fillStyle = '#fff';
+        ctx.font = `bold ${22 * dpr}px Consolas, monospace`;
+        ctx.fillText('REINICIAR JOGO', W / 2, by + bh / 2);
+
+        ctx.restore();
+    }
+    isSettingsButtonHit(mx, my) {
+        const dx = mx - this.settingsBtn.x;
+        const dy = my - this.settingsBtn.y;
+        return dx*dx + dy*dy <= this.settingsBtn.r * this.settingsBtn.r;
+    }
+    isRestartButtonHit(mx, my) {
+        const b = this.restartBtn;
+        return mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h;
+    }
+}
+
+function drawGear(ctx, cx, cy, r, hover) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    const teeth = 8;
+    ctx.fillStyle = hover ? '#ffe066' : '#cfe9ff';
+    ctx.strokeStyle = hover ? '#ffb020' : '#4af';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < teeth * 2; i++) {
+        const a = (i / (teeth * 2)) * TAU;
+        const rr = (i % 2 === 0) ? r : r * 0.78;
+        const x = Math.cos(a) * rr;
+        const y = Math.sin(a) * rr;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = 'rgba(0, 20, 40, 0.9)';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.32, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+}
+
+// ==========================================================
+//  AutoFireSystem
+// ==========================================================
+class AutoFireSystem {
+    constructor(game) {
+        this.game = game;
+        this.fireCooldown = 0;
+        this.netCooldown = 0;
+    }
+    update(dt) {
+        this.fireCooldown -= dt;
+        this.netCooldown  -= dt;
+
+        const player = this.game.player;
+        if (!player.alive) return;
+
+        const enemies = this.game.enemies.filter(e => !e.captured && e.alive);
+        if (enemies.length === 0) return;
+
+        const findTarget = (maxRange) => {
+            let best = null;
+            let bestDist = Infinity;
+            for (const e of enemies) {
+                const dx = e.xMeters - player.xMeters;
+                const dy = e.yMeters - player.yMeters;
+                const dist = Math.hypot(dx, dy);
+                if (dist > maxRange) continue;
+                const angToEnemy = Math.atan2(dy, dx);
+                const diff = Math.abs(normAngle(angToEnemy - player.angle));
+                if (diff <= CONE_HALF_ANGLE && dist < bestDist) {
+                    bestDist = dist;
+                    best = e;
+                }
+            }
+            return best;
+        };
+
+        if (this.game.autoFireEnabled && this.fireCooldown <= 0) {
+            const target = findTarget(this.game.autoFireRange);
+            if (target) {
+                this.fireCooldown = AUTO_FIRE_COOLDOWN;
+                this.game.fireBullet();
+            }
+        }
+
+        if (this.game.autoNetEnabled && this.netCooldown <= 0 && this.game.netsStock > 0) {
+            const target = findTarget(this.game.autoNetRange);
+            if (target) {
+                this.netCooldown = AUTO_NET_COOLDOWN;
+                this.game.fireNet();
+            }
+        }
+    }
+    drawCone(ctx) {
+        if (!this.game.autoFireEnabled && !this.game.autoNetEnabled) return;
+        const p = this.game.player;
+        if (!p.alive) return;
+        const px = p.xMeters * METERS_TO_PX;
+        const py = p.yMeters * METERS_TO_PX;
+        const maxRange = Math.max(
+            this.game.autoFireEnabled ? this.game.autoFireRange : 0,
+            this.game.autoNetEnabled  ? this.game.autoNetRange  : 0
+        );
+        const r = maxRange * METERS_TO_PX;
+
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(p.angle);
+        ctx.fillStyle = 'rgba(255, 240, 120, 0.15)';
+        ctx.strokeStyle = 'rgba(255, 240, 120, 0.4)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, r, -CONE_HALF_ANGLE, CONE_HALF_ANGLE);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+    }
+}
+
+// ==========================================================
+//  AutoDodgeSystem
+// ==========================================================
+class AutoDodgeSystem {
+    constructor(game) {
+        this.game = game;
+        this.dodgeVy = 0;
+    }
+    update(dt) {
+        if (!this.game.autoDodgeEnabled) { this.dodgeVy = 0; return; }
+        if (this.game.autoReturnMode || this.game.goToCenterMode) { this.dodgeVy = 0; return; }
+        const player = this.game.player;
+        if (!player.alive) return;
+
+        let threatDir = 0;
+        let threatWeight = 0;
+        for (const e of this.game.enemies) {
+            if (!e.alive || e.captured) continue;
+            const dx = e.xMeters - player.xMeters;
+            const dy = e.yMeters - player.yMeters;
+            const dist = Math.hypot(dx, dy);
+            if (dist > this.game.autoDodgeRange) continue;
+            const approaching = (dx > 0 && e.vx < 0) || (dx < 0 && e.vx > 0);
+            if (!approaching && dist > this.game.autoDodgeRange * 0.5) continue;
+            const dir = dy > 0 ? -1 : 1;
+            const w = 1 - dist / this.game.autoDodgeRange;
+            threatDir += dir * w;
+            threatWeight += w;
+        }
+
+        if (threatWeight > 0.01) {
+            const target = Math.sign(threatDir) * VERTICAL_SPEED_MS * 0.8;
+            this.dodgeVy = lerp(this.dodgeVy, target, clamp(dt * 5, 0, 1));
+        } else {
+            this.dodgeVy = lerp(this.dodgeVy, 0, clamp(dt * 4, 0, 1));
+        }
+    }
+    getDodgeVy() { return this.dodgeVy; }
+}
+
+// ==========================================================
+//  SettingsModal
+// ==========================================================
+class SettingsModal {
+    constructor(game) {
+        this.game = game;
+        this.modal = document.getElementById('settingsModal');
+        this.list  = document.getElementById('actionsList');
+        this.listeningAction = null;
+
+        document.getElementById('btnSave').onclick  = () => this.save();
+        document.getElementById('btnReset').onclick = () => this.reset();
+        document.getElementById('btnClose').onclick = () => this.close();
+    }
+    open() {
+        this.game.paused = true;
+        this.modal.classList.add('open');
+        this.render();
+    }
+    close() {
+        this.game.paused = false;
+        this.modal.classList.remove('open');
+        this.listeningAction = null;
+    }
+    save() {
+        this.game.config.save();
+        this.close();
+    }
+    reset() {
+        this.game.config.reset();
+        this.render();
+    }
+    render() {
+        this.list.innerHTML = '';
+        const cfg = this.game.config;
+        const actions = ['moveUp','moveDown','rotateLeft','rotateRight','accelFwd','accelBack','fire','net','goToBase','goToCenter'];
+        for (const act of actions) {
+            const row = document.createElement('div');
+            row.className = 'action-row' + (this.listeningAction === act ? ' listening' : '');
+            const name = document.createElement('span');
+            name.className = 'action-name';
+            name.textContent = ACTION_LABELS[act];
+            const bind = document.createElement('span');
+            bind.className = 'action-binding';
+            if (this.listeningAction === act) {
+                bind.textContent = '... pressione algo ...';
+            } else {
+                const gpBinds = (cfg.mapping[act] || []).map(b => cfg.bindingLabel(b));
+                const kbBinds = (cfg.keyMapping[act] || []).map(c => c.replace('Key','').replace('Arrow','↑↓←→').replace('ShiftLeft','Shift'));
+                bind.textContent = [...gpBinds, ...kbBinds].join(' / ');
+            }
+            row.appendChild(name);
+            row.appendChild(bind);
+            row.onclick = () => this.startListen(act);
+            this.list.appendChild(row);
+        }
+    }
+    startListen(action) {
+        this.listeningAction = action;
+        this.game.input.startCapture();
+        this.render();
+        this.checkCapture();
+    }
+    checkCapture() {
+        if (!this.listeningAction) return;
+        const inp = this.game.input;
+        const poll = () => {
+            if (!this.listeningAction) return;
+            inp.update();
+            const cap = inp.capturedInput;
+            if (cap) {
+                this.applyBinding(this.listeningAction, cap);
+                inp.capturedInput = null;
+                this.listeningAction = null;
+                this.render();
+                return;
+            }
+            requestAnimationFrame(poll);
+        };
+        poll();
+    }
+    applyBinding(action, input) {
+        const cfg = this.game.config;
+        if (input.type === 'key') {
+            if (!cfg.keyMapping[action]) cfg.keyMapping[action] = [];
+            if (!cfg.keyMapping[action].includes(input.code)) {
+                cfg.keyMapping[action].push(input.code);
+            }
+        } else {
+            const list = cfg.mapping[action] || [];
+            const idx = list.findIndex(b => b.type === input.type);
+            if (idx >= 0) list[idx] = input;
+            else list.push(input);
+            cfg.mapping[action] = list;
+        }
+    }
+}
+
+// ==========================================================
+//  Game
+// ==========================================================
+class Game {
+    constructor() {
+        this.config = new ConfigManager();
+        this.input  = new InputManager(this.config);
+        this.audio  = new AudioManager();
+        this.audio.setVolume(this.config.settings.volume);
+
+        // MELHORIA 1: aplica escala do mundo salva
+        WORLD_HEIGHT_METERS = this.config.settings.worldScale || 100;
+        updateWorldScale();
+
+        this.player = new Player();
+        this.base   = new Base();
+        this.bullets = [];
+        this.nets = [];
+        this.enemies = [];
+        this.particles = [];
+        this.clouds = [];
+        for (let i = 0; i < 8; i++) this.clouds.push(new Cloud());
+
+        this.hud = new HUD();
+        this.controllerViz = new GameControllerVisual();
+        this.settingsModal = new SettingsModal(this);
+        this.autoFire  = new AutoFireSystem(this);
+        this.autoDodge = new AutoDodgeSystem(this);
+
+        // MELHORIA 2: Robô Atirador
+        this.hunterBot = new HunterBot();
+        this.hunterBotEnabled = this.config.settings.hunterBotEnabled;
+        this.hunterBotArea    = this.config.settings.hunterBotArea;
+
+        this.score = 0;
+        this.worldScale = WORLD_HEIGHT_METERS;
+        this.netsPerLoad = this.config.settings.netsPerLoad;
+        this.netsStock = this.netsPerLoad;
+        this.autoFireEnabled  = this.config.settings.autoFireEnabled;
+        this.autoFireRange    = this.config.settings.autoFireRange;
+        this.autoNetEnabled   = this.config.settings.autoNetEnabled;
+        this.autoNetRange     = this.config.settings.autoNetRange;
+        this.autoDodgeEnabled = this.config.settings.autoDodgeEnabled;
+        this.autoDodgeRange   = this.config.settings.autoDodgeRange;
+
+        this.autoReturnMode = false;
+        this.goToCenterMode = false;
+        this.gameOver = false;
+        this.paused = false;
+        this.settingsHover = false;
+        this.gameTime = 0;
+
+        this.nextSpawn = rand(ENEMY_SPAWN_MIN, ENEMY_SPAWN_MAX);
+        this.lastTime = performance.now();
+
+        this.disconnectNotified = false;
+        this.reconnectNotified = false;
+
+        // MELHORIA 1: Slider de escala do mundo
+        this.worldScaleSlider = new Slider({
+            x: 0, y: 0, w: 200, h: 14,
+            min: WORLD_HEIGHT_MIN, max: WORLD_HEIGHT_MAX, step: 100,
+            value: this.worldScale,
+            color: '#c0e0ff', unit: ' m',
+            onChange: v => {
+                this.worldScale = v;
+                WORLD_HEIGHT_METERS = v;
+                updateWorldScale();
+                this.config.settings.worldScale = v;
+                this.config.save();
+            }
+        });
+
+        this.volumeSlider = new Slider({
+            x: 0, y: 0, w: 200, h: 14,
+            min: 0, max: 1, step: 0.01, value: this.audio.volume,
+            color: '#6fc',
+            onChange: v => {
+                this.audio.setVolume(v);
+                this.config.settings.volume = v;
+                this.config.save();
+            }
+        });
+        this.netsPerLoadSlider = new Slider({
+            x: 0, y: 0, w: 200, h: 14,
+            min: 1, max: 20, step: 1, value: this.netsPerLoad,
+            color: '#ffa040',
+            onChange: v => {
+                this.netsPerLoad = v;
+                this.config.settings.netsPerLoad = v;
+                this.config.save();
+                if (this.netsStock > this.netsPerLoad) this.netsStock = this.netsPerLoad;
+            }
+        });
+        this.autoFireRangeSlider = new Slider({
+            x: 0, y: 0, w: 200, h: 12,
+            min: 0, max: 200, step: 1, value: this.autoFireRange,
+            color: '#ffe066',
+            onChange: v => {
+                this.autoFireRange = v;
+                this.config.settings.autoFireRange = v;
+                this.config.save();
+            }
+        });
+        this.autoNetRangeSlider = new Slider({
+            x: 0, y: 0, w: 200, h: 12,
+            min: 0, max: 100, step: 1, value: this.autoNetRange,
+            color: '#78dcff',
+            onChange: v => {
+                this.autoNetRange = v;
+                this.config.settings.autoNetRange = v;
+                this.config.save();
+            }
+        });
+        this.autoDodgeRangeSlider = new Slider({
+            x: 0, y: 0, w: 200, h: 12,
+            min: 0, max: 50, step: 1, value: this.autoDodgeRange,
+            color: '#c090ff',
+            onChange: v => {
+                this.autoDodgeRange = v;
+                this.config.settings.autoDodgeRange = v;
+                this.config.save();
+            }
+        });
+
+        // MELHORIA 2: Slider de área do Robô Atirador
+        this.hunterBotAreaSlider = new Slider({
+            x: 0, y: 0, w: 200, h: 12,
+            min: 0, max: 500, step: 5, value: this.hunterBotArea,
+            color: '#a0d8ff', unit: ' m',
+            onChange: v => {
+                this.hunterBotArea = v;
+                this.config.settings.hunterBotArea = v;
+                this.config.save();
+            }
+        });
+
+        this.autoFireCheckbox = new Checkbox({
+            x: 0, y: 0, size: 18,
+            checked: this.autoFireEnabled,
+            color: '#ffe066',
+            onChange: v => {
+                this.autoFireEnabled = v;
+                this.config.settings.autoFireEnabled = v;
+                this.config.save();
+            }
+        });
+        this.autoNetCheckbox = new Checkbox({
+            x: 0, y: 0, size: 18,
+            checked: this.autoNetEnabled,
+            color: '#78dcff',
+            onChange: v => {
+                this.autoNetEnabled = v;
+                this.config.settings.autoNetEnabled = v;
+                this.config.save();
+            }
+        });
+        this.autoDodgeCheckbox = new Checkbox({
+            x: 0, y: 0, size: 18,
+            checked: this.autoDodgeEnabled,
+            color: '#c090ff',
+            onChange: v => {
+                this.autoDodgeEnabled = v;
+                this.config.settings.autoDodgeEnabled = v;
+                this.config.save();
+            }
+        });
+
+        // MELHORIA 2: Checkbox do Robô Atirador
+        this.hunterBotCheckbox = new Checkbox({
+            x: 0, y: 0, size: 18,
+            checked: this.hunterBotEnabled,
+            color: '#a0d8ff',
+            onChange: v => {
+                this.hunterBotEnabled = v;
+                this.config.settings.hunterBotEnabled = v;
+                this.config.save();
+                if (!v) {
+                    this.hunterBot.state = 'ORBITING';
+                    this.hunterBot.target = null;
+                }
+            }
+        });
+
+        this.setupMouse();
+    }
+
+    setupMouse() {
+        const getPos = e => {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: (e.clientX - rect.left) * devicePixelRatio,
+                y: (e.clientY - rect.top)  * devicePixelRatio,
+                cx: e.clientX, cy: e.clientY
+            };
+        };
+
+        let draggingSlider = null;
+
+        canvas.addEventListener('mousemove', e => {
+            const p = getPos(e);
+            this.settingsHover = this.hud.isSettingsButtonHit(p.x, p.y);
+            if (this.gameOver) {
+                this.hud.restartHover = this.hud.isRestartButtonHit(p.x, p.y);
+            }
+            if (draggingSlider) {
+                draggingSlider.setValueFromCSS(p.cx);
+            }
+        });
+
+        canvas.addEventListener('mousedown', e => {
+            const p = getPos(e);
+            this.audio.init();
+
+            if (this.gameOver) {
+                if (this.hud.isRestartButtonHit(p.x, p.y)) {
+                    this.restart();
+                    return;
+                }
+                return;
+            }
+
+            if (this.hud.isSettingsButtonHit(p.x, p.y)) {
+                this.settingsModal.open();
+                return;
+            }
+
+            if (this.autoFireCheckbox.containsCSS(p.cx, p.cy))   { this.autoFireCheckbox.toggle();   return; }
+            if (this.autoNetCheckbox.containsCSS(p.cx, p.cy))    { this.autoNetCheckbox.toggle();    return; }
+            if (this.autoDodgeCheckbox.containsCSS(p.cx, p.cy))  { this.autoDodgeCheckbox.toggle();  return; }
+            if (this.hunterBotCheckbox.containsCSS(p.cx, p.cy))  { this.hunterBotCheckbox.toggle();  return; }
+
+            if (this.worldScaleSlider.containsCSS(p.cx, p.cy))       { this.worldScaleSlider.setValueFromCSS(p.cx);       draggingSlider = this.worldScaleSlider;       return; }
+            if (this.volumeSlider.containsCSS(p.cx, p.cy))           { this.volumeSlider.setValueFromCSS(p.cx);           draggingSlider = this.volumeSlider;           return; }
+            if (this.netsPerLoadSlider.containsCSS(p.cx, p.cy))      { this.netsPerLoadSlider.setValueFromCSS(p.cx);      draggingSlider = this.netsPerLoadSlider;      return; }
+            if (this.autoFireRangeSlider.containsCSS(p.cx, p.cy))    { this.autoFireRangeSlider.setValueFromCSS(p.cx);    draggingSlider = this.autoFireRangeSlider;    return; }
+            if (this.autoNetRangeSlider.containsCSS(p.cx, p.cy))     { this.autoNetRangeSlider.setValueFromCSS(p.cx);     draggingSlider = this.autoNetRangeSlider;     return; }
+            if (this.autoDodgeRangeSlider.containsCSS(p.cx, p.cy))   { this.autoDodgeRangeSlider.setValueFromCSS(p.cx);   draggingSlider = this.autoDodgeRangeSlider;   return; }
+            if (this.hunterBotAreaSlider.containsCSS(p.cx, p.cy))    { this.hunterBotAreaSlider.setValueFromCSS(p.cx);    draggingSlider = this.hunterBotAreaSlider;    return; }
+        });
+
+        window.addEventListener('mouseup', () => { draggingSlider = null; });
+
+        canvas.addEventListener('touchstart', e => {
+            const t = e.touches[0];
+            const p = getPos(t);
+            this.audio.init();
+            if (this.gameOver) {
+                if (this.hud.isRestartButtonHit(p.x, p.y)) { this.restart(); e.preventDefault(); }
+                return;
+            }
+            if (this.hud.isSettingsButtonHit(p.x, p.y)) {
+                this.settingsModal.open();
+                e.preventDefault();
+                return;
+            }
+            if (this.autoFireCheckbox.containsCSS(p.cx, p.cy))   { this.autoFireCheckbox.toggle();   e.preventDefault(); return; }
+            if (this.autoNetCheckbox.containsCSS(p.cx, p.cy))    { this.autoNetCheckbox.toggle();    e.preventDefault(); return; }
+            if (this.autoDodgeCheckbox.containsCSS(p.cx, p.cy))  { this.autoDodgeCheckbox.toggle();  e.preventDefault(); return; }
+            if (this.hunterBotCheckbox.containsCSS(p.cx, p.cy))  { this.hunterBotCheckbox.toggle();  e.preventDefault(); return; }
+            if (this.worldScaleSlider.containsCSS(p.cx, p.cy))       { this.worldScaleSlider.setValueFromCSS(p.cx);       draggingSlider = this.worldScaleSlider;       e.preventDefault(); }
+            else if (this.volumeSlider.containsCSS(p.cx, p.cy))           { this.volumeSlider.setValueFromCSS(p.cx);           draggingSlider = this.volumeSlider;           e.preventDefault(); }
+            else if (this.netsPerLoadSlider.containsCSS(p.cx, p.cy))      { this.netsPerLoadSlider.setValueFromCSS(p.cx);      draggingSlider = this.netsPerLoadSlider;      e.preventDefault(); }
+            else if (this.autoFireRangeSlider.containsCSS(p.cx, p.cy))    { this.autoFireRangeSlider.setValueFromCSS(p.cx);    draggingSlider = this.autoFireRangeSlider;    e.preventDefault(); }
+            else if (this.autoNetRangeSlider.containsCSS(p.cx, p.cy))     { this.autoNetRangeSlider.setValueFromCSS(p.cx);     draggingSlider = this.autoNetRangeSlider;     e.preventDefault(); }
+            else if (this.autoDodgeRangeSlider.containsCSS(p.cx, p.cy))   { this.autoDodgeRangeSlider.setValueFromCSS(p.cx);   draggingSlider = this.autoDodgeRangeSlider;   e.preventDefault(); }
+            else if (this.hunterBotAreaSlider.containsCSS(p.cx, p.cy))    { this.hunterBotAreaSlider.setValueFromCSS(p.cx);    draggingSlider = this.hunterBotAreaSlider;    e.preventDefault(); }
+        }, { passive: false });
+        canvas.addEventListener('touchmove', e => {
+            if (draggingSlider) {
+                const t = e.touches[0];
+                const p = getPos(t);
+                draggingSlider.setValueFromCSS(p.cx);
+                e.preventDefault();
+            }
+        }, { passive: false });
+        canvas.addEventListener('touchend', () => { draggingSlider = null; });
+    }
+
+    restart() {
+        this.player.reset();
+        this.bullets = [];
+        this.nets = [];
+        this.enemies = [];
+        this.particles = [];
+        this.score = 0;
+        this.netsStock = this.netsPerLoad;
+        this.autoReturnMode = false;
+        this.goToCenterMode = false;
+        this.gameOver = false;
+        this.nextSpawn = rand(ENEMY_SPAWN_MIN, ENEMY_SPAWN_MAX);
+        this.hunterBot = new HunterBot();
+    }
+
+    spawnEnemy() {
+        this.enemies.push(new Enemy(Math.random() < 0.5));
+    }
+
+    explode(x, y, color, count = 22) {
+        for (let i = 0; i < count; i++) this.particles.push(new Particle(x, y, color));
+    }
+
+    fireBullet() {
+        const m = this.player.getMuzzle();
+        this.bullets.push(new Bullet(m.x, m.y, m.angle));
+        this.audio.playShoot();
+    }
+
+    fireNet() {
+        if (this.netsStock <= 0) return;
+        const m = this.player.getMuzzle();
+        this.nets.push(new Net(m.x, m.y, m.angle));
+        this.netsStock--;
+        this.audio.playNet();
+    }
+
+    navigateTo(targetX, targetY, dt) {
+        const p = this.player;
+        const dx = targetX - p.xMeters;
+        const dy = targetY - p.yMeters;
+        const dist = Math.hypot(dx, dy);
+        const targetAngle = Math.atan2(dy, dx);
+
+        let diff = normAngle(targetAngle - p.angle);
+        p.angle += clamp(diff, -ROTATION_SPEED * dt, ROTATION_SPEED * dt);
+
+        const speed = Math.min(MAX_SPEED_MS, dist * 1.5);
+        const tvx = Math.cos(p.angle) * speed;
+        const tvy = Math.sin(p.angle) * speed;
+        p.applyDirectMovement(tvx, tvy, dt);
+
+        for (const e of this.enemies) {
+            if (!e.alive || e.captured) continue;
+            const edx = e.xMeters - p.xMeters;
+            const edy = e.yMeters - p.yMeters;
+            const edist = Math.hypot(edx, edy);
+            if (edist < 6) {
+                const push = (6 - edist) * 4;
+                p.yMeters += Math.sign(p.yMeters - e.yMeters || 1) * push * dt;
+                p.yMeters = clamp(p.yMeters, p.sizeMeters / 2, WORLD_HEIGHT_METERS - p.sizeMeters / 2);
+            }
+        }
+
+        return dist;
+    }
+
+    handleAutoReturn(dt) {
+        if (!this.autoReturnMode) return;
+        const dist = this.navigateTo(this.base.xMeters, this.base.yMeters, dt);
+        if (dist < 5) {
+            this.netsStock = this.netsPerLoad;
+            this.base.triggerRecharge();
+            this.audio.playRecharge();
+            this.autoReturnMode = false;
+        }
+    }
+
+    handleGoToCenter(dt) {
+        if (!this.goToCenterMode) return;
+        const cx = WORLD_WIDTH_METERS / 2;
+        const cy = WORLD_HEIGHT_METERS / 2;
+        const dist = this.navigateTo(cx, cy, dt);
+        if (dist < 2) {
+            this.goToCenterMode = false;
+        }
+    }
+
+    checkCancelAutoModes() {
+        const now = performance.now();
+
+        if (this.autoReturnMode) {
+            const timeSincePress = now - this.input.goToBasePressedTime;
+            if (timeSincePress < 500) return;
+            const a = this.input.actions;
+            const moving = (a.rotateLeft + a.rotateRight + a.accelFwd + a.accelBack) > 0.5;
+            if (moving) { this.autoReturnMode = false; return; }
+            if (this.input.actionsJustPressed.goToBase) { this.autoReturnMode = false; return; }
+        }
+
+        if (this.goToCenterMode) {
+            const timeSincePress = now - this.input.goToCenterPressedTime;
+            if (timeSincePress < 500) return;
+            const a = this.input.actions;
+            const moving = (a.rotateLeft + a.rotateRight + a.accelFwd + a.accelBack) > 0.5;
+            if (moving) { this.goToCenterMode = false; return; }
+            if (this.input.actionsJustPressed.goToCenter) { this.goToCenterMode = false; return; }
+        }
+    }
+
+    checkDisconnect() {
+        if (this.input.justDisconnected && !this.disconnectNotified) {
+            if (this.gameTime > 2) {
+                this.audio.startWhistleSequence();
+                this.disconnectNotified = true;
+                this.reconnectNotified = false;
+            }
+            this.input.justDisconnected = false;
+        }
+
+        if (this.input.justReconnected) {
+            this.audio.stopWhistleSequence();
+            this.disconnectNotified = false;
+            if (!this.reconnectNotified) {
+                this.audio.playReconnect();
+                this.reconnectNotified = true;
+            }
+            this.input.justReconnected = false;
+        }
+
+        if (this.input.gamepadConnected && this.disconnectNotified) {
+            this.audio.stopWhistleSequence();
+            this.disconnectNotified = false;
+        }
+    }
+
+    update(dt) {
+        if (this.paused || this.gameOver) return;
+
+        this.gameTime += dt;
+        this.input.update();
+
+        for (const c of this.clouds) c.update(dt);
+        this.base.update(dt);
+
+        if (this.input.actionsJustPressed.goToBase) {
+            this.autoReturnMode = !this.autoReturnMode;
+            if (this.autoReturnMode) this.goToCenterMode = false;
+        }
+        if (this.input.actionsJustPressed.goToCenter) {
+            this.goToCenterMode = !this.goToCenterMode;
+            if (this.goToCenterMode) this.autoReturnMode = false;
+        }
+
+        this.checkCancelAutoModes();
+
+        if (this.autoReturnMode) {
+            this.handleAutoReturn(dt);
+            this.player.propAngle += dt * 50;
+            this.player.fireCooldown -= dt;
+            this.player.netCooldown  -= dt;
+        } else if (this.goToCenterMode) {
+            this.handleGoToCenter(dt);
+            this.player.propAngle += dt * 50;
+            this.player.fireCooldown -= dt;
+            this.player.netCooldown  -= dt;
+        } else {
+            const wants = this.player.update(dt, this.input);
+
+            this.autoDodge.update(dt);
+            const dodgeVy = this.autoDodge.getDodgeVy();
+            const manualVert = Math.abs(this.input.actions.moveUp - this.input.actions.moveDown);
+            if (Math.abs(dodgeVy) > 0.1 && manualVert < 0.1) {
+                this.player.yMeters += dodgeVy * dt;
+                this.player.yMeters = clamp(this.player.yMeters, this.player.sizeMeters / 2, WORLD_HEIGHT_METERS - this.player.sizeMeters / 2);
+            }
+
+            if (wants.wantsFire) this.fireBullet();
+            if (wants.wantsNet)  this.fireNet();
+        }
+
+        this.autoFire.update(dt);
+
+        // MELHORIA 2: atualiza o Robô Atirador
+        if (this.hunterBotEnabled) {
+            this.hunterBot.update(dt, this);
+
+            // Colisão: projéteis do robô x inimigos
+            for (const b of this.hunterBot.bullets) {
+                if (!b.alive) continue;
+                for (const e of this.enemies) {
+                    if (!e.alive || e.captured) continue;
+                    const dx = b.x - e.xMeters;
+                    const dy = b.y - e.yMeters;
+                    const r  = e.sizeMeters * 0.3;
+                    if (dx*dx + dy*dy < r*r) {
+                        b.alive = false;
+                        e.alive = false;
+                        this.explode(e.xMeters, e.yMeters, '#80c0ff');
+                        this.score += 100;
+                        this.audio.playExplosion(false);
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (const b of this.bullets) b.update(dt);
+        this.bullets = this.bullets.filter(b => b.alive);
+
+        for (const n of this.nets) n.update(dt);
+        this.nets = this.nets.filter(n => n.alive);
+
+        for (const e of this.enemies) e.update(dt);
+
+        for (const b of this.bullets) {
+            if (!b.alive) continue;
+            for (const e of this.enemies) {
+                if (!e.alive || e.captured) continue;
+                const dx = b.x - e.xMeters;
+                const dy = b.y - e.yMeters;
+                const r  = e.sizeMeters * 0.3;
+                if (dx*dx + dy*dy < r*r) {
+                    b.alive = false;
+                    e.alive = false;
+                    this.explode(e.xMeters, e.yMeters);
+                    this.score += 100;
+                    this.audio.playExplosion(false);
+                    break;
+                }
+            }
+        }
+
+        for (const n of this.nets) {
+            if (!n.alive) continue;
+            for (const e of this.enemies) {
+                if (!e.alive || e.captured) continue;
+                const dx = n.x - e.xMeters;
+                const dy = n.y - e.yMeters;
+                const r  = n.radius + e.sizeMeters * 0.3;
+                if (dx*dx + dy*dy < r*r) {
+                    n.alive = false;
+                    e.startNetCapture();
+                    this.score += 200;
+                    this.audio.playCapture();
+                    break;
+                }
+            }
+        }
+
+        if (this.player.alive) {
+            for (const e of this.enemies) {
+                if (!e.alive || e.captured) continue;
+                const dx = e.xMeters - this.player.xMeters;
+                const dy = e.yMeters - this.player.yMeters;
+                const r  = (e.sizeMeters + this.player.sizeMeters) * 0.35;
+                if (dx*dx + dy*dy < r*r) {
+                    this.explode(this.player.xMeters, this.player.yMeters, '#ff8040', 60);
+                    this.explode(e.xMeters, e.yMeters, '#ff4040', 30);
+                    this.audio.playExplosion(true);
+                    this.player.alive = false;
+                    e.alive = false;
+                    this.autoReturnMode = false;
+                    this.goToCenterMode = false;
+                    setTimeout(() => { this.gameOver = true; }, 800);
+                    break;
+                }
+            }
+        }
+
+        this.enemies = this.enemies.filter(e => e.alive);
+
+        for (const p of this.particles) p.update(dt);
+        this.particles = this.particles.filter(p => p.alive);
+
+        this.nextSpawn -= dt;
+        if (this.nextSpawn <= 0) {
+            this.spawnEnemy();
+            this.nextSpawn = rand(ENEMY_SPAWN_MIN, ENEMY_SPAWN_MAX);
+        }
+
+        this.checkDisconnect();
+    }
+
+    drawBackground() {
+        const g = ctx.createLinearGradient(0, 0, 0, H);
+        g.addColorStop(0,   '#7ec8ff');
+        g.addColorStop(0.6, '#bfe4ff');
+        g.addColorStop(1,   '#eaf6ff');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+
+        for (const c of this.clouds) c.draw(ctx);
+
+        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+        ctx.lineWidth = 1;
+        const stepPx = 10 * METERS_TO_PX;
+        ctx.beginPath();
+        for (let x = 0; x < W; x += stepPx) {
+            ctx.moveTo(x, 0); ctx.lineTo(x, H);
+        }
+        for (let y = 0; y < H; y += stepPx) {
+            ctx.moveTo(0, y); ctx.lineTo(W, y);
+        }
+        ctx.stroke();
+    }
+
+    draw() {
+        this.drawBackground();
+
+        this.base.draw(ctx);
+
+        this.autoFire.drawCone(ctx);
+
+        for (const e of this.enemies) e.draw(ctx);
+        for (const b of this.bullets) b.draw(ctx);
+        for (const n of this.nets) n.draw(ctx);
+        for (const p of this.particles) p.draw(ctx);
+        this.player.draw(ctx);
+
+        // MELHORIA 2: desenha o Robô Atirador por cima
+        if (this.hunterBotEnabled) {
+            this.hunterBot.draw(ctx, this);
+        }
+
+        this.hud.draw(ctx, this);
+        this.controllerViz.draw(ctx, this.input.physical);
+    }
+
+    loop(now) {
+        const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+        this.lastTime = now;
+        this.update(dt);
+        this.draw();
+        requestAnimationFrame(t => this.loop(t));
+    }
+
+    start() {
+        requestAnimationFrame(t => { this.lastTime = t; this.loop(t); });
+    }
+}
+
+// ---------- Inicialização ----------
+game = new Game();
+game.start();
+
+setTimeout(() => {
+    if (!game.input.gamepadConnected) {
+        topMsg.innerHTML = 'Modo teclado: WASD = mover/girar • Q/E = acelerar • Espaço = atirar • Shift = rede • B = ir à base • C = ir ao centro';
+        setTimeout(() => topMsg.classList.add('hidden'), 6000);
+    }
+}, 6000);
+</script>
+</body>
+</html>
